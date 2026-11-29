@@ -62,6 +62,7 @@ void Ui::drawModal() {
         case Modal::TapSync: h = 520; break;
         case Modal::Teto: h = 420; break;
         case Modal::Confirm: h = 210; break;
+        case Modal::Welcome: h = welcomeStep_ == 0 && welcomeLang_ ? 480.f : 520.f; break;
         case Modal::Profile: {  // высота зависит от числа рядов рамок: на узком экране их больше
             const int cols = std::max(1, static_cast<int>((w - 56.f - 14.f + 8.f) / 74.f));  // 14 — место под полосу прокрутки
             h = 582.f + static_cast<float>((Profile::kFrameCount + cols - 1) / cols) * 92.f + 16.f;
@@ -83,7 +84,7 @@ void Ui::drawModal() {
     dl->AddRect(o, o + ImVec2(w, h), white(0.10f), 28.f);
     ImVec2 mp = ImGui::GetIO().MousePos;
     bool outside = mp.x < o.x || mp.y < o.y || mp.x > o.x + w || mp.y > o.y + h;
-    if (!modalFirst_ && ImGui::IsMouseClicked(0) && outside && modal_ != Modal::OwnLyrics && modal_ != Modal::Import && modal_ != Modal::TapSync && modal_ != Modal::Profile) closeModal();
+    if (!modalFirst_ && ImGui::IsMouseClicked(0) && outside && modal_ != Modal::OwnLyrics && modal_ != Modal::Import && modal_ != Modal::TapSync && modal_ != Modal::Profile && modal_ != Modal::Welcome) closeModal();
     if (iconButton("##mClose", dl, o + ImVec2(w - 34, 34), 34.f, Icon::Close, false, "Закрыть")) closeModal();
 
     ImVec2 sz(w, h);
@@ -98,6 +99,7 @@ void Ui::drawModal() {
         case Modal::Teto: modalTeto(o, sz); break;
         case Modal::Confirm: modalConfirm(o, sz); break;
         case Modal::Profile: modalProfile(o, sz); break;
+        case Modal::Welcome: modalWelcome(o, sz); break;
         case Modal::More: modalMore(o, sz); break;
         default: break;
     }
@@ -389,6 +391,12 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
                 if (pill("##lng", cd, ImVec2(px, y), ImVec2(pw, 36), nm, i == cur) && i != cur) set("lang", Json(std::string(languageId(i))));
                 ImGui::PopID();
                 px += pw + 8;
+            }
+            y += 52;
+            if (pill("##wlOpen", cd, ImVec2(x, y), ImVec2(pillWidth("Инструкция", false) + 8.f, 36), "Инструкция")) {
+                welcomeStep_ = 1;
+                welcomeLang_ = false;
+                openModal(Modal::Welcome);
             }
             y += 52;
         }
@@ -828,6 +836,93 @@ void Ui::modalConfirm(ImVec2 o, ImVec2 sz) {
         if (f) f();
     }
     if (pill("##cfNo", dl, ImVec2(x + 140, by), ImVec2(130, 42), "Отмена")) closeModal();
+}
+
+// ---------- приветствие: выбор языка и инструкция ----------
+
+void Ui::modalWelcome(ImVec2 o, ImVec2 sz) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float x = o.x + 28, w = sz.x - 56;
+    struct Slide { Icon ic; const char* title; const char* body; };
+    static const Slide kSlides[] = {
+        {Icon::Note, "Добро пожаловать!", "Mixtape — это место, где живёт твоя музыка. Давай я быстро покажу, как всё работает. Это совсем просто!"},
+        {Icon::Search, "Найди песню", "Нажми на лупу и напиши название песни или имя певца. Потом нажми на песню, которая тебе нравится."},
+        {Icon::Play, "Включи музыку", "Нажми на кнопку со стрелкой, и песня заиграет. Две полоски — это пауза. Стрелки по бокам включают другую песню."},
+        {Icon::HeartFilled, "Поставь сердечко", "Если песня понравилась, нажми на сердечко. Она сохранится в «Моей музыке», и ты всегда её найдёшь."},
+        {Icon::Plus, "Свои коробочки", "Кнопка с плюсом складывает песни в плейлист — это как коробочка для любимых песен. Можно сделать много коробочек."},
+        {Icon::Gear, "Подгони под себя", "В настройках можно выбрать цвета, шрифт, язык и рамку для аватарки. Эту инструкцию можно открыть снова в настройках."},
+    };
+    const int n = static_cast<int>(sizeof(kSlides) / sizeof(kSlides[0]));
+    const bool langStep = welcomeStep_ == 0 && welcomeLang_;
+    const int first = welcomeLang_ ? 0 : 1;  // из настроек язык не спрашиваем
+    const int last = n;                      // шаги 1..n — слайды
+    const float by = o.y + sz.y - 66;
+    const float dim = 18.f;
+
+    if (langStep) {
+        float y = o.y + 36;
+        drawText(dl, F_.bold, 26.f, ImVec2(x, y), white(0.98f), "Выберите язык", w - 40);
+        y += 44;
+        drawText(dl, F_.regular, 15.f, ImVec2(x, y), white(0.62f), "Привет! Выбери язык, который тебе удобен. Его можно поменять потом в настройках.", w);
+        y += 70;
+        int cur = languageFromId(app_.lib.getStr("lang", "en"));
+        float px = x;
+        for (int i = 0; i < languageCount(); ++i) {
+            std::string nm = languageName(i);
+            float pw = pillWidth(nm, i == cur) + 8.f;
+            if (px + pw > x + w + 0.5f) { px = x; y += 46; }
+            ImGui::PushID(i + 700);
+            if (pill("##wlng", dl, ImVec2(px, y), ImVec2(pw, 38), nm, i == cur) && i != cur) {
+                app_.lib.set("lang", Json(std::string(languageId(i))));
+                app_.touch();
+                readPrefs();
+            }
+            ImGui::PopID();
+            px += pw + 8;
+        }
+    } else {
+        const Slide& s = kSlides[std::clamp(welcomeStep_, 1, n) - 1];
+        ImVec2 c(o.x + sz.x * 0.5f, o.y + 112);
+        glow(dl, c, 92.f, alpha(pal_.acc, 0.55f), 0.8f);
+        dl->AddCircleFilled(c, 62.f, alpha(pal_.acc, 0.22f), 64);
+        dl->AddCircle(c, 62.f, alpha(pal_.acc, 0.7f), 64, 2.f);
+        icon(dl, s.ic, c, 60.f, white(0.97f));
+        float ty = o.y + 206;
+        float tw = measure(F_.bold, 28.f, s.title).x;
+        drawText(dl, F_.bold, 28.f, ImVec2(o.x + (sz.x - std::min(tw, w)) * 0.5f, ty), white(0.98f), s.title, w);
+        drawText(dl, F_.regular, 17.f, ImVec2(x, ty + 56), white(0.74f), s.body, w);
+    }
+
+    // точки-шаги
+    {
+        int total = welcomeLang_ ? n + 1 : n;
+        float dx = o.x + (sz.x - static_cast<float>(total) * dim) * 0.5f + dim * 0.5f;
+        for (int i = first; i <= last; ++i) {
+            bool on = i == welcomeStep_;
+            float cx = dx + static_cast<float>(i - first) * dim;
+            dl->AddCircleFilled(ImVec2(cx, by - 26), on ? 5.f : 3.5f, on ? pal_.acc : white(0.25f), 16);
+        }
+    }
+
+    // кнопки
+    auto finish = [&] {
+        app_.lib.set("welcomed", Json(true));
+        app_.touch();
+        welcomeLang_ = false;
+        closeModal();
+    };
+    const float skipW = pillWidth("Пропустить инструкцию", false) + 8.f;
+    bool lastStep = welcomeStep_ >= last;
+    if (!lastStep && pill("##wlSkip", dl, ImVec2(x, by), ImVec2(skipW, 42), "Пропустить инструкцию")) finish();
+    float nw = pillWidth(lastStep ? "Начать!" : "Далее", false) + 24.f;
+    if (pill("##wlNext", dl, ImVec2(x + w - nw, by), ImVec2(nw, 42), lastStep ? "Начать!" : "Далее", true)) {
+        if (lastStep) finish();
+        else ++welcomeStep_;
+    }
+    if (welcomeStep_ > first) {
+        float bw = pillWidth("Назад", false) + 8.f;
+        if (pill("##wlBack", dl, ImVec2(x + w - nw - 10 - bw, by), ImVec2(bw, 42), "Назад")) --welcomeStep_;
+    }
 }
 
 // ---------- аккаунт ----------

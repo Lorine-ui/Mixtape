@@ -77,9 +77,14 @@ bool App::init(std::string* err) {
     fs::create_directories(P(dataDir) / "files", ec);
 
     std::string lp = (P(dataDir) / "library.json").u8string(), e;
+    const bool freshInstall = !fs::exists(P(lp), ec);
     if (fs::exists(P(lp), ec) && !lib.load(lp, &e)) {
         fs::copy_file(P(lp), P(lp + ".broken"), fs::copy_options::overwrite_existing, ec);
         toast("Библиотека повреждена, копия сохранена как library.json.broken");
+    }
+    if (freshInstall && lib.getStr("lang", "").empty()) {
+        lib.set("lang", Json(std::string("en")));  // первый запуск — по-английски, язык выбирают в приветствии
+        lib.set("welcomed", Json(false));
     }
     std::string cache;
     Json cj;

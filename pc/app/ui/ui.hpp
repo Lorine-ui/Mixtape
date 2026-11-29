@@ -12,7 +12,7 @@
 
 namespace mx::ui {
 
-enum class Modal { None, Settings, Import, NewPlaylist, AddToPlaylist, OwnLyrics, TapSync, Teto, Confirm, Account, Profile };
+enum class Modal { None, Settings, Import, NewPlaylist, AddToPlaylist, OwnLyrics, TapSync, Teto, Confirm, Account, Profile, Welcome };
 
 struct ThemeDef {
     const char* id;
@@ -126,6 +126,7 @@ private:
     void modalTap(ImVec2 origin, ImVec2 size);
     void modalTeto(ImVec2 origin, ImVec2 size);
     void modalConfirm(ImVec2 origin, ImVec2 size);
+    void modalWelcome(ImVec2 origin, ImVec2 size);
     void modalProfile(ImVec2 origin, ImVec2 size);
     // профиль: аватарка (картинка или первая буква на цвете профиля) с рамкой; r — радиус
     void drawAvatar(ImDrawList* dl, ImVec2 center, float r);
@@ -193,6 +194,8 @@ private:
     // окна
     Modal modal_ = Modal::None;
     int settingsTab_ = 0, importTab_ = 0;
+    int welcomeStep_ = 0;       // 0 — выбор языка, 1.. — слайды инструкции
+    bool welcomeLang_ = false;  // показывать ли шаг выбора языка (только при первом запуске)
     std::string importLink_, importName_, importList_, newPlName_, ownLyrics_, confirmText_;
     std::string profName_, profStatus_, acName_;  // поля окна «Профиль»
     int avatarVer_ = -1;                // какая версия аватарки загружена в текстуру

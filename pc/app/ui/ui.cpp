@@ -680,6 +680,12 @@ void Ui::frame(float dt, ImVec2 display) {
     drawRoot();
     if (miniA_.v > 0.01f && fullA_.v < 0.995f) drawMini();
     if (fullA_.v > 0.002f) drawFull();
+    if (!app_.lib.getBool("welcomed", true) && modal_ == Modal::None && modalA_.v < 0.01f) {
+        welcomeStep_ = 0;
+        welcomeLang_ = true;
+        app_.lib.set("welcomed", Json(true));  // даже если окно закроют иначе, второй раз оно не появится
+        openModal(Modal::Welcome);
+    }
     drawModal();
     drawRain();
     drawToast();
