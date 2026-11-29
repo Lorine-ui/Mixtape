@@ -62,7 +62,7 @@ void Ui::drawModal() {
         case Modal::TapSync: h = 520; break;
         case Modal::Teto: h = 420; break;
         case Modal::Confirm: h = 210; break;
-        case Modal::Welcome: h = welcomeStep_ == 0 && welcomeLang_ ? 480.f : 520.f; break;
+        case Modal::Welcome: h = welcomeStep_ == 0 && welcomeLang_ ? 540.f : 580.f; break;
         case Modal::Profile: {  // высота зависит от числа рядов рамок: на узком экране их больше
             const int cols = std::max(1, static_cast<int>((w - 56.f - 14.f + 8.f) / 74.f));  // 14 — место под полосу прокрутки
             h = 582.f + static_cast<float>((Profile::kFrameCount + cols - 1) / cols) * 92.f + 16.f;
@@ -900,7 +900,7 @@ void Ui::modalWelcome(ImVec2 o, ImVec2 sz) {
         for (int i = first; i <= last; ++i) {
             bool on = i == welcomeStep_;
             float cx = dx + static_cast<float>(i - first) * dim;
-            dl->AddCircleFilled(ImVec2(cx, by - 26), on ? 5.f : 3.5f, on ? pal_.acc : white(0.25f), 16);
+            dl->AddCircleFilled(ImVec2(cx, by - 80), on ? 5.f : 3.5f, on ? pal_.acc : white(0.25f), 16);
         }
     }
 
@@ -913,7 +913,8 @@ void Ui::modalWelcome(ImVec2 o, ImVec2 sz) {
     };
     const float skipW = pillWidth("Пропустить инструкцию", false) + 8.f;
     bool lastStep = welcomeStep_ >= last;
-    if (!lastStep && pill("##wlSkip", dl, ImVec2(x, by), ImVec2(skipW, 42), "Пропустить инструкцию")) finish();
+    // «Пропустить» — отдельной строкой над кнопками «Назад»/«Далее», чтобы на узком экране они не слипались
+    if (!lastStep && pill("##wlSkip", dl, ImVec2(o.x + (sz.x - skipW) * 0.5f, by - 56), ImVec2(skipW, 40), "Пропустить инструкцию")) finish();
     float nw = pillWidth(lastStep ? "Начать!" : "Далее", false) + 24.f;
     if (pill("##wlNext", dl, ImVec2(x + w - nw, by), ImVec2(nw, 42), lastStep ? "Начать!" : "Далее", true)) {
         if (lastStep) finish();
