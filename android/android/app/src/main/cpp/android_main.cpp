@@ -27,6 +27,7 @@
 #include "imgui_inc.hpp"
 #include "jni_env.hpp"
 #include "ui.hpp"
+#include "fontset.hpp"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "Mixtape", __VA_ARGS__)
 
@@ -193,53 +194,6 @@ void onCmd(android_app* app, int32_t cmd) {
     }
 }
 
-// ---------- шрифты ----------
-// Пекём под плотность экрана: обычный текст ~14 точек, крупный ~30. Японские/китайские символы — только в обычном
-// шрифте (иначе атлас занимает сотни мегабайт видеопамяти); drawText сам подставляет его, если нужно.
-void addFonts(ImGuiIO& io, mx::ui::Fonts& out) {
-    auto exists = [](const char* p) { FILE* f = std::fopen(p, "rb"); if (f) std::fclose(f); return f != nullptr; };
-    static ImVector<ImWchar> ranges;
-    if (ranges.empty()) {
-        ImFontGlyphRangesBuilder b;
-        b.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        b.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
-        static const ImWchar latinExt[] = {0x0100, 0x017F, 0x0218, 0x021B, 0};  // польские, турецкие и др. буквы (ł ś ğ ş ı İ …)
-        b.AddRanges(latinExt);
-        static const ImWchar extra[] = {0x2010, 0x2027, 0x2190, 0x21FF, 0x2212, 0x2212, 0x00D7, 0x00D7, 0x00B0, 0x00B0, 0};
-        b.AddRanges(extra);
-        b.BuildRanges(&ranges);
-    }
-    auto load = [&](std::initializer_list<const char*> files, float px, bool cjk) -> ImFont* {
-        for (const char* f : files) {
-            if (!exists(f)) continue;
-            ImFontConfig cfg;
-            cfg.OversampleH = 1;
-            cfg.OversampleV = 1;
-            ImFont* font = io.Fonts->AddFontFromFileTTF(f, px, &cfg, ranges.Data);
-            if (!font) continue;
-            if (cjk)
-                for (const char* c : {"/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/DroidSansFallback.ttf"}) {
-                    if (!exists(c)) continue;
-                    ImFontConfig mc;
-                    mc.MergeMode = true;
-                    mc.OversampleH = 1;
-                    io.Fonts->AddFontFromFileTTF(c, px, &mc, io.Fonts->GetGlyphRangesJapanese());
-                    break;
-                }
-            return font;
-        }
-        return nullptr;
-    };
-    float small = std::min(14.f * g_density, 40.f), big = std::min(30.f * g_density, 90.f);
-    out.regular = load({"/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/DroidSans.ttf"}, small, true);
-    out.bold = load({"/system/fonts/Roboto-Medium.ttf", "/system/fonts/Roboto-Bold.ttf", "/system/fonts/DroidSans-Bold.ttf"}, small, false);
-    out.regularL = load({"/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoStatic-Regular.ttf"}, big, false);
-    out.boldL = load({"/system/fonts/Roboto-Bold.ttf", "/system/fonts/Roboto-Medium.ttf", "/system/fonts/DroidSans-Bold.ttf"}, big, false);
-    if (!out.regular) out.regular = io.Fonts->AddFontDefault();
-    if (!out.bold) out.bold = out.regular;
-    if (!out.boldL) out.boldL = out.regularL;
-}
-
 // ---------- Java ----------
 std::string assetBytes(const char* name) {
     AAsset* a = AAssetManager_open(g_and->activity->assetManager, name, AASSET_MODE_BUFFER);
@@ -247,6 +201,41 @@ std::string assetBytes(const char* name) {
     std::string out(static_cast<const char*>(AAsset_getBuffer(a)), static_cast<std::size_t>(AAsset_getLength(a)));
     AAsset_close(a);
     return out;
+}
+
+// ---------- шрифты ----------
+// buildFonts просит файлы по именам из Windows (segoeui.ttf …): здесь они превращаются в шрифты Android. Присланные
+// образцы лежат в assets/fonts, свой файл пользователя — в <папка данных>/fonts.
+std::string readWholeFile(const std::string& path) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return {};
+    std::string out;
+    char buf[1 << 15];
+    std::size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+
+std::string androidFontFile(const std::string& dataDir, mx::ui::FontSource src, const std::string& file) {
+    if (src == mx::ui::FontSource::Bundled) {
+        std::string b = assetBytes(("fonts/" + file).c_str());
+        return b.empty() ? readWholeFile(dataDir + "/fonts/" + file) : b;
+    }
+    if (src == mx::ui::FontSource::User) return readWholeFile(dataDir + "/fonts/" + file);
+    static const std::map<std::string, std::vector<const char*>> kSystem = {
+        {"segoeui.ttf", {"Roboto-Regular.ttf", "RobotoStatic-Regular.ttf", "DroidSans.ttf"}},
+        {"seguisb.ttf", {"Roboto-Medium.ttf", "Roboto-Bold.ttf", "DroidSans-Bold.ttf"}},
+        {"segoeuib.ttf", {"Roboto-Bold.ttf", "Roboto-Medium.ttf", "DroidSans-Bold.ttf"}},
+        {"YuGothR.ttc", {"NotoSansCJK-Regular.ttc", "DroidSansFallback.ttf"}},  // японские и китайские названия
+    };
+    auto it = kSystem.find(file);
+    if (it == kSystem.end()) return {};  // остальных шрифтов Windows на телефоне нет: в настройках они не показываются
+    for (const char* n : it->second) {
+        std::string b = readWholeFile(std::string("/system/fonts/") + n);
+        if (!b.empty()) return b;
+    }
+    return {};
 }
 
 jmethodID staticMethod(JNIEnv* e, const char* name, const char* sig) {
@@ -472,8 +461,12 @@ void android_main(android_app* app) {
     io.IniFilename = nullptr;
     io.ConfigInputTrickleEventQueue = true;
     ImGui::StyleColorsDark();
-    mx::ui::Fonts fonts;
-    addFonts(io, fonts);
+    // Шрифты пекутся под плотность экрана: обычный текст ~14 точек, крупный ~30, образцы в настройках ~22.
+    const std::string dataDir = app->activity->internalDataPath ? app->activity->internalDataPath : ".";
+    const mx::ui::FontRead readFont = [dataDir](mx::ui::FontSource src, const std::string& file) { return androidFontFile(dataDir, src, file); };
+    const mx::ui::FontSizes fontSizes{std::min(14.f * g_density, 40.f), std::min(30.f * g_density, 90.f), std::min(22.f * g_density, 66.f)};
+    mx::ui::FontChoice fontNow;  // сохранённый выбор подхватится в первом кадре, когда будет готова библиотека
+    mx::ui::Fonts fonts = mx::ui::buildFonts(io, fontNow, readFont, fontSizes);
     ImGui_ImplOpenGL3_Init("#version 300 es");
 
     mx::App mxApp(app->activity->internalDataPath ? app->activity->internalDataPath : ".", makePlatform());
@@ -482,6 +475,13 @@ void android_main(android_app* app) {
     if (!mxApp.init(&err)) LOGI("init: %s", err.c_str());
     GlGfx gfx;
     mx::ui::Ui ui(mxApp, gfx, fonts);
+    auto fontChoice = [&mxApp] {
+        mx::ui::FontChoice c;
+        c.id = mxApp.lib.getStr("font", "default");
+        c.titlesOnly = mxApp.lib.getBool("fontTitles", false);
+        c.rev = static_cast<int>(mxApp.lib.getNum("fontRev", 0));
+        return c;
+    };
     g_ui = &ui;
     ui.init();
 
@@ -525,6 +525,14 @@ void android_main(android_app* app) {
         io.DeltaTime = std::max(dt, 1.f / 1000.f);
         feedTouch(io);
 
+        // сменили шрифт: пересобираем атлас между кадрами, OpenGL заново создаст его текстуру
+        const mx::ui::FontChoice fontWant = fontChoice();
+        if (fontWant != fontNow) {
+            fontNow = fontWant;
+            ImGui_ImplOpenGL3_DestroyDeviceObjects();
+            fonts = mx::ui::buildFonts(io, fontNow, readFont, fontSizes);
+            ui.setFonts(fonts);
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui::NewFrame();
         mxApp.frame();

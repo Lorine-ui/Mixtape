@@ -72,6 +72,22 @@ ImFont* pick(ImFont* f, float size, const std::string& s) {
     }
     return big;
 }
+FontFit fitOf(const ImFont* f) {
+    const ImFont* all[4] = {g_fonts.regular, g_fonts.bold, g_fonts.regularL, g_fonts.boldL};
+    for (int i = 0; i < 4; ++i)
+        if (all[i] == f) return g_fonts.fits[i];
+    return {};
+}
+
+// Размер строки уже переведённого текста; size — с учётом настройки «Размер текста».
+ImVec2 sized(ImFont* f, float size, const std::string& s, float wrap) {
+    if (s.empty()) return ImVec2(0, size);
+    ImFont* ff = pick(f, size, s);
+    const float k = fitOf(ff).k;
+    ImVec2 r = ff->CalcTextSizeA(size * k, FLT_MAX, wrap, s.c_str());
+    if (r.y < size * k * 1.5f) r.y = size;  // одна строка занимает столько же места, сколько в обычном шрифте
+    return r;
+}
 }  // namespace
 
 void setTextFonts(const Fonts& f) { g_fonts = f; }
@@ -81,23 +97,16 @@ void drawText(ImDrawList* dl, ImFont* f, float size, ImVec2 pos, ImU32 col, cons
     if (s0.empty()) return;
     const std::string s = tr(s0);  // язык интерфейса
     size *= g_textK;
-    dl->AddText(pick(f, size, s), size, pos, col, s.c_str(), nullptr, wrap);
+    ImFont* ff = pick(f, size, s);
+    const FontFit ft = fitOf(ff);
+    dl->AddText(ff, size * ft.k, ImVec2(pos.x, pos.y + ft.dy * size), col, s.c_str(), nullptr, wrap);
 }
 
 namespace {
-ImVec2 measureRaw(ImFont* f, float size, const std::string& s, float wrap = 0) {
-    size *= g_textK;
-    if (s.empty()) return ImVec2(0, size);
-    return pick(f, size, s)->CalcTextSizeA(size, FLT_MAX, wrap, s.c_str());
-}
+ImVec2 measureRaw(ImFont* f, float size, const std::string& s, float wrap = 0) { return sized(f, size * g_textK, s, wrap); }
 }  // namespace
 
-ImVec2 measure(ImFont* f, float size, const std::string& s0, float wrap) {
-    const std::string s = tr(s0);
-    size *= g_textK;
-    if (s.empty()) return ImVec2(0, size);
-    return pick(f, size, s)->CalcTextSizeA(size, FLT_MAX, wrap, s.c_str());
-}
+ImVec2 measure(ImFont* f, float size, const std::string& s0, float wrap) { return sized(f, size * g_textK, tr(s0), wrap); }
 
 std::string ellipsize(ImFont* f, float size, const std::string& s0, float maxW) {
     const std::string s = tr(s0);  // режем уже переведённую строку

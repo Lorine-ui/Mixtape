@@ -190,18 +190,6 @@ std::string urlEncode(const std::string& s) {
     return o;
 }
 
-std::string urlDecode(const std::string& s) {
-    std::string o;
-    auto hv = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size() + 0 && hv(s[i + 1]) >= 0 && hv(s[i + 2]) >= 0) {
-            o += static_cast<char>(hv(s[i + 1]) * 16 + hv(s[i + 2]));
-            i += 2;
-        } else o += s[i];
-    }
-    return o;
-}
-
 std::string fmtTime(double sec, bool tenths) {
     if (sec < 0) sec = 0;
     int m = static_cast<int>(sec / 60);

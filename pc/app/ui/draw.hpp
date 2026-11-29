@@ -1,16 +1,32 @@
 // Рисование: цвета, плавные величины, иконки, текст и свечение. Всё через ImDrawList, шрифты с символами не нужны.
 #pragma once
 #include <string>
+#include <vector>
 
 #include "imgui_inc.hpp"
 
 namespace mx::ui {
+
+// Поправка для выбранного шрифта: во сколько раз его растянуть и на сколько (в долях размера) сдвинуть по высоте,
+// чтобы он выглядел того же роста, что и обычный, и стоял на тех же местах.
+struct FontFit {
+    float k = 1.f, dy = 0.f;
+};
+// Образец шрифта для настроек.
+struct FontPreview {
+    std::string id;
+    ImFont* font = nullptr;
+    FontFit fit;
+};
 
 struct Fonts {
     ImFont* regular = nullptr;   // запечены в 18 px: для обычного текста
     ImFont* bold = nullptr;
     ImFont* regularL = nullptr;  // запечены в 34 px: для заголовков (можно nullptr)
     ImFont* boldL = nullptr;
+    FontFit fits[4];                    // для regular, bold, regularL, boldL
+    std::vector<FontPreview> previews;  // все доступные на этом компьютере варианты
+    std::string current = "default";    // что на самом деле загружено
 };
 
 // Плавно догоняет цель (экспоненциальное сглаживание, не зависит от частоты кадров).

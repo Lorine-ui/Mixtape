@@ -30,6 +30,7 @@ struct Platform {
     std::function<std::vector<std::string>()> pickAudioFiles;                       // пути в UTF-8
     std::function<std::string(const std::string& defName)> pickSavePath;           // пусто — отмена
     std::function<std::string()> pickOpenPath;                                      // файл копии/картинки
+    std::function<std::vector<std::string>()> legacyDirs;                          // папки, где может лежать библиотека старой версии
     std::function<bool()> isOnline;
     std::function<void(const std::string&)> copyText;
     std::function<std::string(const std::string& name)> resource;  // встроенные в .exe файлы (teto.png)
@@ -41,6 +42,7 @@ struct Platform {
     // yt-dlp (только ПК): песни YouTube Music целиком. Не заданы — используется встроенный способ.
     std::function<AudioBlob(const std::string& videoId, const ProgressFn&, const std::atomic<bool>*)> ytDlpFetch;
     std::function<bool()> hasYtDlp;
+    std::function<std::string()> pickFont;                           // свой шрифт ttf/otf; пусто — отмена (на телефоне берётся pickAsync)
     std::function<std::string()> pickImage;                          // png/jpg/gif/bmp; пусто — отмена
 
     // ---- телефон (Android). На Windows не заданы, и приложение ведёт себя по-старому ----
@@ -58,7 +60,7 @@ struct Platform {
     std::function<void(bool playing, const std::string& title, const std::string& artist)> nowPlaying;
 };
 
-// Аккаунт (синхронизация библиотеки через Firebase)
+// Профиль (хранится на устройстве) и необязательный аккаунт: с ним музыка и профиль синхронизируются между устройствами
 struct AccountState {
     std::string email, uid, refresh;  // refresh — долгоживущий ключ входа; пароль нигде не хранится
     long long syncedAt = 0;           // время версии в облаке, с которой мы последний раз совпадали (мс)
@@ -71,10 +73,13 @@ struct AccountState {
     double profEditAt = -1000;
     int avatarVer = 0;                // растёт при каждой смене аватарки (интерфейс перезагружает картинку)
     bool loggedIn() const { return !uid.empty(); }
-    std::string name() const { return displayName(prof, email); }
+    std::string name() const {
+        std::string n = displayName(prof, email);
+        return n.empty() ? "Гость" : n;
+    }
 };
 
-enum class ViewKind { Home, Search, Library, Playlist, Clips, Offline, Stats, ForYou };
+enum class ViewKind { Home, Search, Library, Playlist, Clips, Offline, Stats, ForYou, Artist, Album };
 
 struct ImportState {
     bool running = false, done = false;
@@ -121,14 +126,14 @@ public:
     std::string recsBasis;   // «Похоже на: исполнитель, исполнитель»
     void loadRecs(bool force);
 
-    // ---- аккаунт (cloud.cpp) ----
+    // ---- профиль и аккаунт (social.cpp, cloud.cpp) ----
     AccountState acct;
     bool cloudConfigured() const;
     void cloudSignIn(const std::string& email, const std::string& password, bool create);
     void cloudSignOut();
     void cloudResetPassword(const std::string& email);
     void cloudSync(bool userAsked);
-    // профиль: правка сразу сохраняется и через пару секунд уходит в облако
+    // профиль: правка сразу сохраняется на устройстве, а если вы вошли в аккаунт, через пару секунд уходит и в облако
     void profileChanged();
     void setAvatar(const std::string& base64Rgb);  // пусто — убрать
     bool trendingLoading = false;
@@ -161,6 +166,24 @@ public:
     std::vector<SourceStatus> sourceStatus;
     std::vector<Track> linkTracks;  // найденный по ссылке плейлист SoundCloud
     std::string linkName;
+
+    // ---- страница исполнителя и альбома (YouTube Music) ----
+    struct ArtistView {
+        std::string name, cover, error;  // name: как просили, после загрузки — как назвал YouTube Music
+        std::vector<Track> songs;
+        std::vector<YtmAlbum> albums, singles;
+        bool loading = false;
+    } artist;
+    struct AlbumView {
+        std::string id, title, artist, year, cover, error;
+        std::vector<Track> tracks;
+        bool loading = false;
+    } album;
+    // Имя из подписи песни; из «A & B» берётся первый. strict — имя из чужого источника: открываем, только если
+    // на YouTube Music есть исполнитель с точно таким именем, иначе показываем обычный поиск.
+    void openArtist(const std::string& names, bool strict = false);
+    void openAlbum(const YtmAlbum& a);
+
     void openView(ViewKind v, const std::string& playlistId = "");
     void search(const std::string& text);  // текст или ссылка
     std::vector<const Track*> currentList() const;  // что показывается в списке
@@ -240,7 +263,13 @@ public:
     // ---- данные ----
     void saveBackup();
     void loadBackup();
-    void loadBackupFrom(const std::string& path);
+    // перенос из старой версии на этом же устройстве
+    struct LegacySource { std::string dir; int tracks = 0, playlists = 0; };
+    std::vector<LegacySource> legacy;      // найденные библиотеки старых версий
+    void scanLegacy();
+    void importLegacy(const std::string& dir);
+    void importLegacyFile();
+    void loadBackupJson(const Json& j);
     void touch() { dirty_ = true; lastChange_ = now(); if (acct.loggedIn()) acct.dirty = true; }
     std::string audioFilePath(const std::string& name) const;
 
@@ -276,6 +305,9 @@ private:
     Json cloudAuthPost(const std::string& url, const std::string& body, const std::string& contentType);
     std::string cloudToken(std::string refresh);
     void cloudPushProfile();
+    // профиль (social.cpp)
+    void socialLoad();
+    void socialSave();
     std::unique_ptr<Net> net_;
     std::map<std::string, Track> cache_;   // треки из поиска (ещё не в библиотеке)
     std::set<std::string> seenRandom_;
@@ -296,6 +328,7 @@ private:
 
     std::atomic<int> loadToken_{0};
     std::atomic<int> searchToken_{0};
+    std::atomic<int> artistToken_{0}, albumToken_{0};
     std::atomic<int> lyToken_{0};
     std::shared_ptr<std::atomic<bool>> cancelLoad_ = std::make_shared<std::atomic<bool>>(false);
     int fails_ = 0;

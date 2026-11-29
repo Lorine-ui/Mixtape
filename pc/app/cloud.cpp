@@ -1,4 +1,4 @@
-// Аккаунт: вход и регистрация через Firebase Authentication, библиотека хранится в Firebase Realtime Database
+// Аккаунт: вход и регистрация через Mixtape chat Authentication, библиотека хранится в Mixtape chat Realtime Database
 // (users/<id>: { updated: время в мс, data: библиотека строкой JSON }).
 // Синхронизация: после изменений — отправка через несколько секунд; при запуске и раз в пару минут — проверка облака.
 #include <cstdlib>
@@ -18,7 +18,7 @@ namespace {
 
 fs::path P(const std::string& s) { return fs::u8path(s); }
 
-// понятный текст для ошибок Firebase («EMAIL_EXISTS», «INVALID_PASSWORD : ...»)
+// понятный текст для ошибок Mixtape chat («EMAIL_EXISTS», «INVALID_PASSWORD : ...»)
 std::string authError(const std::string& code) {
     auto has = [&](const char* s) { return code.find(s) != std::string::npos; };
     if (has("EMAIL_EXISTS")) return "Такая почта уже зарегистрирована — войдите";
@@ -29,8 +29,8 @@ std::string authError(const std::string& code) {
     if (has("TOO_MANY_ATTEMPTS")) return "Слишком много попыток. Подождите немного";
     if (has("USER_DISABLED")) return "Этот аккаунт отключён";
     if (has("TOKEN_EXPIRED") || has("INVALID_REFRESH_TOKEN")) return "Вход устарел — войдите заново";
-    if (has("OPERATION_NOT_ALLOWED")) return "Вход по почте не включён в проекте Firebase";
-    if (has("API_KEY") || has("API key")) return "Неверный ключ проекта Firebase";
+    if (has("OPERATION_NOT_ALLOWED")) return "Вход по почте не включён в проекте Mixtape chat";
+    if (has("API_KEY") || has("API key")) return "Неверный ключ проекта Mixtape chat";
     return "Ошибка сервера: " + code;
 }
 
@@ -38,7 +38,7 @@ std::string jsonEscape(const std::string& s) { return Json(s).dump(); }
 
 }  // namespace
 
-bool App::cloudConfigured() const { return kFirebaseApiKey[0] != 0 && kFirebaseDbUrl[0] != 0; }
+bool App::cloudConfigured() const { return kChatApiKey[0] != 0 && kChatDbUrl[0] != 0; }
 
 void App::cloudLoadState() {
     std::string text;
@@ -49,7 +49,10 @@ void App::cloudLoadState() {
     acct.refresh = j["refresh"].asStr();
     acct.syncedAt = static_cast<long long>(j["syncedAt"].asNum());
     acct.dirty = j["dirty"].asBool(false);
-    acct.prof = Profile::fromJson(j["profile"]);
+    {   // профиль лежит и в profile.json (читается раньше); берём более свежий
+        Profile cp = Profile::fromJson(j["profile"]);
+        if (cp.updated > acct.prof.updated) acct.prof = cp;
+    }
     acct.profDirty = j["profDirty"].asBool(false);
     ++acct.avatarVer;
 }
@@ -66,7 +69,7 @@ void App::cloudSaveState() {
     writeFileAtomic((P(dataDir) / "account.json").u8string(), j.dump());
 }
 
-// POST в Firebase Auth; бросает исключение с понятным текстом
+// POST в Mixtape chat Auth; бросает исключение с понятным текстом
 Json App::cloudAuthPost(const std::string& url, const std::string& body, const std::string& contentType) {
     HttpOptions o;
     o.method = "POST";
@@ -90,7 +93,7 @@ std::string App::cloudToken(std::string refresh) {
         if (!idToken_.empty() && nowMs() < idTokenExp_) return idToken_;
     }
     if (refresh.empty()) throw std::runtime_error("Войдите в аккаунт");
-    Json j = cloudAuthPost(std::string("https://securetoken.googleapis.com/v1/token?key=") + kFirebaseApiKey,
+    Json j = cloudAuthPost(std::string("https://securetoken.googleapis.com/v1/token?key=") + kChatApiKey,
                            "grant_type=refresh_token&refresh_token=" + urlEncode(refresh), "application/x-www-form-urlencoded");
     std::string tok = j["id_token"].asStr();
     if (tok.empty()) throw std::runtime_error("Вход устарел — войдите заново");
@@ -113,7 +116,7 @@ void App::cloudSignIn(const std::string& email, const std::string& password, boo
         long long ttl = 3600;
         try {
             std::string url = std::string("https://identitytoolkit.googleapis.com/v1/accounts:") +
-                              (create ? "signUp" : "signInWithPassword") + "?key=" + kFirebaseApiKey;
+                              (create ? "signUp" : "signInWithPassword") + "?key=" + kChatApiKey;
             Json j = cloudAuthPost(url, "{\"email\":" + jsonEscape(em) + ",\"password\":" + jsonEscape(password) +
                                             ",\"returnSecureToken\":true}", "application/json");
             uid = j["localId"].asStr();
@@ -136,8 +139,7 @@ void App::cloudSignIn(const std::string& email, const std::string& password, boo
             acct.email = em;
             acct.uid = uid;
             acct.refresh = refresh;
-            acct.prof = Profile();  // профиль этого аккаунта придёт из облака
-            acct.profDirty = false;
+            acct.profDirty = acct.prof.updated > 0;  // профиль с этого устройства уйдёт в аккаунт, если там нет более нового
             ++acct.avatarVer;
             acct.syncedAt = 0;    // первая синхронизация с этим аккаунтом: объединяем, ничего не теряя
             acct.dirty = true;
@@ -150,7 +152,9 @@ void App::cloudSignIn(const std::string& email, const std::string& password, boo
 
 void App::cloudSignOut() {
     int av = acct.avatarVer;
+    Profile keep = acct.prof;  // профиль остаётся на устройстве
     acct = AccountState();
+    acct.prof = keep;
     acct.avatarVer = av + 1;
     {
         std::lock_guard<std::mutex> lk(acctMu_);
@@ -168,7 +172,7 @@ void App::cloudResetPassword(const std::string& email) {
     async([this, em] {
         std::string err;
         try {
-            cloudAuthPost(std::string("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=") + kFirebaseApiKey,
+            cloudAuthPost(std::string("https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=") + kChatApiKey,
                           "{\"requestType\":\"PASSWORD_RESET\",\"email\":" + jsonEscape(em) + "}", "application/json");
         } catch (const std::exception& e) {
             err = e.what();
@@ -188,7 +192,7 @@ void App::cloudSync(bool userAsked) {
     acct.lastTry = now();
     std::string uid = acct.uid, refresh = acct.refresh;
     long long syncedAt = acct.syncedAt;
-    std::string url = std::string(kFirebaseDbUrl) + "/users/" + uid + ".json?auth=";
+    std::string url = std::string(kChatDbUrl) + "/users/" + uid + ".json?auth=";
     async([this, uid, refresh, syncedAt, url, userAsked] {
         std::string err, cloudData;
         long long cloudUpdated = 0;
@@ -198,7 +202,7 @@ void App::cloudSync(bool userAsked) {
             HttpOptions o;
             o.timeoutMs = 20000;
             HttpResponse r = http_->request(url + urlEncode(tok), o);
-            if (r.status == 401) throw std::runtime_error("Нет доступа к данным: проверьте правила базы в Firebase");
+            if (r.status == 401) throw std::runtime_error("Нет доступа к данным: проверьте правила базы в Mixtape chat");
             if (!r.ok()) throw std::runtime_error("Сервер ответил ошибкой " + std::to_string(r.status));
             Json j;
             if (Json::tryParse(r.body, j) && j.isObject()) {
@@ -219,9 +223,13 @@ void App::cloudSync(bool userAsked) {
             // профиль: в облаке новее и здесь не правили — берём облачный
             if (cloudProf.isObject()) {
                 Profile cp = Profile::fromJson(cloudProf);
-                if (cp.updated > acct.prof.updated && !acct.profDirty) {
+                if (cp.updated > acct.prof.updated) {
                     if (cp.avatar != acct.prof.avatar) ++acct.avatarVer;
                     acct.prof = cp;
+                    acct.profDirty = false;
+                    socialSave();
+                } else if (acct.prof.updated > cp.updated) {
+                    acct.profDirty = true;  // здесь профиль новее: отправим
                 }
             } else if (acct.prof.updated > 0) {
                 acct.profDirty = true;  // в облаке профиля нет — отправим свой
@@ -260,7 +268,7 @@ void App::cloudSync(bool userAsked) {
                     o.headers = {{"Content-Type", "application/json"}, {"X-HTTP-Method-Override", "PATCH"}};
                     o.timeoutMs = 30000;
                     HttpResponse r = http_->request(url + urlEncode(tok), o);
-                    if (r.status == 401) throw std::runtime_error("Нет доступа к данным: проверьте правила базы в Firebase");
+                    if (r.status == 401) throw std::runtime_error("Нет доступа к данным: проверьте правила базы в Mixtape chat");
                     if (!r.ok()) throw std::runtime_error("Сервер ответил ошибкой " + std::to_string(r.status));
                 } catch (const std::exception& e) {
                     perr = e.what();
@@ -296,24 +304,11 @@ void App::cloudTick() {
 
 // ---------- профиль ----------
 
-void App::profileChanged() {
-    acct.prof.updated = nowMs();
-    acct.profDirty = true;
-    acct.profEditAt = now();
-    cloudSaveState();
-}
-
-void App::setAvatar(const std::string& b64) {
-    acct.prof.avatar = b64;
-    ++acct.avatarVer;
-    profileChanged();
-}
-
 void App::cloudPushProfile() {
     if (!cloudConfigured() || acct.uid.empty() || acct.profSyncing) return;
     acct.profSyncing = true;
     acct.lastTry = now();
-    std::string url = std::string(kFirebaseDbUrl) + "/users/" + acct.uid + ".json?auth=", refresh = acct.refresh;
+    std::string url = std::string(kChatDbUrl) + "/users/" + acct.uid + ".json?auth=", refresh = acct.refresh;
     long long stamp = acct.prof.updated;
     std::string body = "{\"profile\":" + acct.prof.toJson().dump() + "}";
     async([this, url, refresh, body, stamp] {
@@ -326,7 +321,7 @@ void App::cloudPushProfile() {
             o.headers = {{"Content-Type", "application/json"}, {"X-HTTP-Method-Override", "PATCH"}};
             o.timeoutMs = 30000;
             HttpResponse r = http_->request(url + urlEncode(tok), o);
-            if (r.status == 401) throw std::runtime_error("Нет доступа к данным: проверьте правила базы в Firebase");
+            if (r.status == 401) throw std::runtime_error("Нет доступа к данным: проверьте правила базы в Mixtape chat");
             if (!r.ok()) throw std::runtime_error("Сервер ответил ошибкой " + std::to_string(r.status));
         } catch (const std::exception& e) {
             err = e.what();

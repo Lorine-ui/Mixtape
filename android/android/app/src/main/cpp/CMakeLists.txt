@@ -26,9 +26,9 @@ add_library(mixtape SHARED
     ${MX}/core/cuts.cpp ${MX}/core/queue.cpp ${MX}/core/library.cpp ${MX}/core/mixer.cpp ${MX}/core/stats.cpp ${MX}/core/cloudsync.cpp
     ${MX}/app/net/net.cpp
     # приложение и интерфейс
-    ${MX}/app/app.cpp ${MX}/app/cloud.cpp ${MX}/app/audio/player.cpp
+    ${MX}/app/app.cpp ${MX}/app/cloud.cpp ${MX}/app/social.cpp ${MX}/app/audio/player.cpp
     ${MX}/app/ui/ui.cpp ${MX}/app/ui/views.cpp ${MX}/app/ui/fullplayer.cpp ${MX}/app/ui/modals.cpp
-    ${MX}/app/ui/draw.cpp ${MX}/app/ui/textures.cpp ${MX}/app/ui/i18n.cpp ${MX}/app/ui/mobile.cpp
+    ${MX}/app/ui/draw.cpp ${MX}/app/ui/fontset.cpp ${MX}/app/ui/frames.cpp ${MX}/app/ui/textures.cpp ${MX}/app/ui/i18n.cpp ${MX}/app/ui/mobile.cpp
     # Dear ImGui
     ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp

@@ -30,7 +30,6 @@ std::string join(const std::vector<std::string>& v, const std::string& sep);
 
 // Процентное кодирование (RFC 3986, как encodeURIComponent).
 std::string urlEncode(const std::string& s);
-std::string urlDecode(const std::string& s);
 
 // Секунды -> "m:ss" либо "m:ss.d".
 std::string fmtTime(double sec, bool tenths = false);

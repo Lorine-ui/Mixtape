@@ -60,7 +60,9 @@ bool Ui::onBack() {
         if (fr_.previewing) { app_.endPreview(); fr_.previewing = false; }
         return true;
     }
+    if (wantFull_ && app_.ly.open) { app_.openLyrics(false); return true; }  // «Назад» в тексте песни: сначала назад к проигрывателю
     if (wantFull_) { openFull(false); return true; }
+    if (canBack()) { goHistory(-1); return true; }   // «Назад» ведёт на прошлую страницу, как в браузере
     if (app_.view != ViewKind::Home) { app_.openView(ViewKind::Home); return true; }
     return false;
 }
@@ -216,8 +218,8 @@ void Ui::modalMore(ImVec2 o, ImVec2 sz) {
         y += 56;
         return hh.clicked;
     };
-    if (item("##mAcct", Icon::User, "Аккаунт", app_.acct.loggedIn() ? app_.acct.name() : "Войдите — музыка будет на всех устройствах"))
-        openModal(Modal::Account);
+    if (item("##mAcct", Icon::User, "Аккаунт", app_.acct.loggedIn() ? app_.acct.name() : "Войдите — музыка будет на всех устройствах")) openModal(Modal::Account);
+    if (item("##mProf", Icon::User, "Профиль", "Ник, фото, цвет и рамка")) openModal(Modal::Profile);
     if (item("##mRec", Icon::Sparkle, "Для вас", "Похожее на то, что вы слушаете")) { closeModal(); app_.openView(ViewKind::ForYou); }
     if (item("##mStat", Icon::Chart, "Статистика", "Сколько и что вы слушаете")) { closeModal(); app_.openView(ViewKind::Stats); }
     if (item("##mClips", Icon::Scissors, "Фрагменты", "Кусочки песен")) { closeModal(); app_.openView(ViewKind::Clips); }

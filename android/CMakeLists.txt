@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Mixtape VERSION 1.1.0 LANGUAGES CXX)
+project(Mixtape VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,10 +59,10 @@ if(MX_BUILD_APP AND WIN32)
     target_include_directories(imgui_lib PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp)
 
     add_executable(Mixtape WIN32
-        app/main_win32.cpp app/app.cpp app/cloud.cpp
+        app/main_win32.cpp app/app.cpp app/cloud.cpp app/social.cpp
         app/audio/player.cpp app/audio/mf_decode.cpp app/net/http_winhttp.cpp
         app/ui/ui.cpp app/ui/views.cpp app/ui/fullplayer.cpp app/ui/modals.cpp
-        app/ui/draw.cpp app/ui/textures.cpp app/ui/i18n.cpp app/ui/mobile.cpp
+        app/ui/draw.cpp app/ui/fontset.cpp app/ui/frames.cpp app/ui/textures.cpp app/ui/i18n.cpp app/ui/mobile.cpp
         resources/mixtape.rc)
     target_include_directories(Mixtape PRIVATE app app/ui app/audio app/net ${miniaudio_SOURCE_DIR} ${stb_SOURCE_DIR})
     target_compile_definitions(Mixtape PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

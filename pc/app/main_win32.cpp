@@ -18,17 +18,23 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
-#include <list>
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "app.hpp"
+#include "discord_config.hpp"
+#include "discord_win32.hpp"
 #include "ui/imgui_inc.hpp"  // до backends: включает операторы ImVec2
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // очередь событий ввода — для масштаба интерфейса
+#include "ui/fontset.hpp"
 #include "ui/ui.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -166,59 +172,6 @@ void setFullscreen(HWND hwnd, bool on) {
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
     g_fullscreen = on;
-}
-
-// Шрифты. ImGui 1.91 рисует текст из заранее «запечённого» атласа: если печь крупно, а рисовать мелко,
-// буквы мутнеют и становятся тонкими. Поэтому печём два размера: 18 px для обычного текста (рисуется в 13–20 px)
-// и 34 px для заголовков; drawText сам выбирает подходящий.
-void addFonts(ImGuiIO& io, mx::ui::Fonts& out) {
-    wchar_t winDir[MAX_PATH] = L"C:\\Windows";
-    GetWindowsDirectoryW(winDir, MAX_PATH);
-    std::string fonts = toUtf8(winDir) + "\\Fonts\\";
-    auto exists = [&](const char* name) { return GetFileAttributesW(toWide(fonts + name).c_str()) != INVALID_FILE_ATTRIBUTES; };
-    // Диапазоны должны жить, пока жив атлас, и не переезжать в памяти (std::list адреса не меняет).
-    static std::list<ImVector<ImWchar>> keep;
-    auto ranges = [&] {
-        ImVector<ImWchar> r;
-        ImFontGlyphRangesBuilder b;
-        b.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        b.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
-        static const ImWchar latinExt[] = {0x0100, 0x017F, 0x0218, 0x021B, 0};  // польские, турецкие и др. буквы (ł ś ğ ş ı İ …)
-        b.AddRanges(latinExt);
-        static const ImWchar extra[] = {0x2010, 0x2027, 0x2190, 0x21FF, 0x2212, 0x2212, 0x00D7, 0x00D7, 0x2026, 0x2026, 0x00B0, 0x00B0, 0};
-        b.AddRanges(extra);
-        b.BuildRanges(&r);
-        keep.push_back(r);
-        return keep.back().Data;
-    };
-    auto load = [&](std::initializer_list<const char*> names, float px, bool cjk) -> ImFont* {
-        ImFontConfig cfg;
-        cfg.OversampleH = px < 24.f ? 3 : 1;
-        cfg.OversampleV = 1;
-        ImFont* f = nullptr;
-        for (const char* n : names)
-            if (exists(n)) { f = io.Fonts->AddFontFromFileTTF((fonts + n).c_str(), px, &cfg, ranges()); break; }
-        if (!f) return nullptr;
-        // японские и китайские названия песен — только в мелком размере, иначе атлас раздувается до сотни мегабайт;
-        // крупный текст с такими символами drawText рисует мелким шрифтом, увеличенным до нужного размера
-        if (cjk)
-            for (const char* c : {"YuGothR.ttc", "meiryo.ttc", "msyh.ttc", "malgun.ttf"}) {
-                if (!exists(c)) continue;
-                ImFontConfig mc;
-                mc.MergeMode = true;
-                mc.OversampleH = 1;
-                io.Fonts->AddFontFromFileTTF((fonts + c).c_str(), px, &mc, io.Fonts->GetGlyphRangesJapanese());
-                break;
-            }
-        return f;
-    };
-    out.regular = load({"segoeui.ttf"}, 18.f, true);
-    out.bold = load({"seguisb.ttf", "segoeuib.ttf"}, 18.f, true);   // полужирный читается мягче жирного
-    out.regularL = load({"segoeui.ttf"}, 34.f, false);
-    out.boldL = load({"segoeuib.ttf", "seguisb.ttf"}, 34.f, false);
-    if (!out.regular) out.regular = io.Fonts->AddFontDefault();
-    if (!out.bold) out.bold = out.regular;
-    io.FontGlobalScale = 15.f / 18.f;  // поля ввода ImGui (ui.cpp поправляет под размер текста)
 }
 
 std::vector<std::string> pickFiles(HWND owner, bool multi, const wchar_t* filter, bool save, const std::wstring& defName) {
@@ -510,6 +463,47 @@ mx::AudioBlob ytDlpFetch(const std::string& dataDir, const std::string& videoId,
     throw std::runtime_error("yt-dlp: " + (tail.empty() ? std::string("не получилось") : tail));
 }
 
+// ---------- Discord: «Слушает Mixtape», название и минута ----------
+// Показываем статус, только пока песня играет; на паузе и когда ничего не играет он убирается. Время начала считается
+// от текущей позиции, поэтому Discord сам рисует полосу и бежит минута. Перемотка (начало сдвинулось больше, чем на 2 секунды)
+// и новая песня отправляются заново, но не чаще раза в полторы секунды: у Discord есть лимит на частоту обновлений.
+struct PresenceTracker {
+    std::string id;
+    long long start = 0;
+    double lastSend = -100;
+    bool active = false;
+};
+
+void updateDiscord(mx::DiscordPresence* d, mx::App& app, PresenceTracker& st) {
+    if (!d) return;
+    if (!(app.lib.getBool("discord", true) && app.cur && app.isPlaying())) {
+        if (st.active) {
+            d->clear();
+            st.active = false;
+            st.id.clear();
+        }
+        return;
+    }
+    const mx::Track& t = *app.cur;
+    const long long start = static_cast<long long>(std::time(nullptr)) - static_cast<long long>(app.position());
+    const double now = app.now();
+    if (st.active && st.id == t.id && (std::llabs(start - st.start) <= 2 || now - st.lastSend < 1.5)) return;
+    mx::DiscordActivity a;
+    a.title = t.title;
+    a.artist = t.artist.empty() ? std::string(mx::sourceLabel(t.source)) : t.artist;
+    a.coverUrl = t.cover;
+    a.startSec = start;
+    const double len = app.visibleLength();
+    a.endSec = len > 0 ? start + static_cast<long long>(len) : 0;
+    a.buttonLabel = mx::kDiscordButtonLabel;
+    a.buttonUrl = mx::kDiscordButtonUrl;
+    d->set(a);
+    st.active = true;
+    st.id = t.id;
+    st.start = start;
+    st.lastSend = now;
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
     switch (msg) {
@@ -578,6 +572,32 @@ std::string appDataDir() {
     return dir;
 }
 
+// Файлы шрифтов для интерфейса: системные — из C:\Windows\Fonts, присланные — вшитые в .exe
+// (или из <папка данных>\fonts, если при сборке их не было), свой — из <папка данных>\fonts.
+std::string readFontFile(HINSTANCE inst, const std::string& dataDir, mx::ui::FontSource src, const std::string& file) {
+    std::string path;
+    if (src == mx::ui::FontSource::System) {
+        wchar_t winDir[MAX_PATH] = L"C:\\Windows";
+        GetWindowsDirectoryW(winDir, MAX_PATH);
+        path = toUtf8(winDir) + "\\Fonts\\" + file;
+    } else {
+        if (src == mx::ui::FontSource::Bundled) {
+            static const std::pair<const char*, int> kBundled[] = {
+                {"Chaos16.ttf", 201}, {"Quantum.ttf", 202}, {"Vasek.ttf", 203}, {"Excalifont.ttf", 204}};  // номера — см. CMakeLists.txt
+            for (const auto& b : kBundled) {
+                if (file != b.first) continue;
+                HRSRC r = FindResourceW(inst, MAKEINTRESOURCEW(b.second), RT_RCDATA);
+                HGLOBAL g = r ? LoadResource(inst, r) : nullptr;
+                if (g) return std::string(static_cast<const char*>(LockResource(g)), SizeofResource(inst, r));
+            }
+        }
+        path = dataDir + "\\fonts\\" + file;
+    }
+    std::ifstream in(toWide(path).c_str(), std::ios::binary);
+    if (!in) return {};
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
@@ -615,8 +635,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ImGui::StyleColorsDark();
     ImGui::GetStyle().AntiAliasedLines = true;
     ImGui::GetStyle().AntiAliasedFill = true;
-    mx::ui::Fonts fonts;
-    addFonts(io, fonts);
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_dx.dev, g_dx.ctx);
 
@@ -633,6 +651,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         auto r = pickFiles(hwnd, false, L"Копия Mixtape (*.json)\0*.json\0Все файлы\0*.*\0", false, L"");
         return r.empty() ? std::string() : r[0];
     };
+    pf.legacyDirs = [] {
+        // рядом с .exe, в LocalAppData и в любых папках «Mixtape…» среди данных программ (старые версии могли называться иначе)
+        std::vector<std::string> out;
+        wchar_t exe[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir = exe;
+        dir = dir.substr(0, dir.find_last_of(L"\\/"));
+        out.push_back(toUtf8(dir.c_str()));
+        out.push_back(toUtf8(dir.c_str()) + "\\data");
+        for (const KNOWNFOLDERID* id : {&FOLDERID_RoamingAppData, &FOLDERID_LocalAppData, &FOLDERID_Documents}) {
+            PWSTR p = nullptr;
+            if (FAILED(SHGetKnownFolderPath(*id, 0, nullptr, &p)) || !p) continue;
+            std::wstring base = p;
+            CoTaskMemFree(p);
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW((base + L"\\*").c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do {
+                std::wstring n = fd.cFileName;
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || n.size() < 7) continue;
+                std::wstring low = n;
+                for (auto& c : low) c = static_cast<wchar_t>(towlower(c));
+                if (low.compare(0, 7, L"mixtape") == 0) out.push_back(toUtf8((base + L"\\" + n).c_str()));
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        return out;
+    };
     pf.pickSaveAudio = [hwnd](const std::string& def) {
         auto r = pickFiles(hwnd, false, L"Песня\0*.mp3;*.m4a;*.flac;*.ogg;*.wav;*.aac\0Все файлы\0*.*\0", true, toWide(def));
         return r.empty() ? std::string() : r[0];
@@ -642,6 +688,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     };
     pf.pickImage = [hwnd] {
         auto r = pickFiles(hwnd, false, L"Картинка или GIF\0*.gif;*.png;*.jpg;*.jpeg;*.bmp\0Все файлы\0*.*\0", false, L"");
+        return r.empty() ? std::string() : r[0];
+    };
+    pf.pickFont = [hwnd] {
+        auto r = pickFiles(hwnd, false, L"Шрифт (TTF, OTF)\0*.ttf;*.otf\0Все файлы\0*.*\0", false, L"");
         return r.empty() ? std::string() : r[0];
     };
     pf.isOnline = [] {
@@ -679,6 +729,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     pf.setTitleBarColor = [hwnd](int r, int g, int b) { setTitleBarColor(hwnd, r, g, b); };
     setTitleBarColor(hwnd, 9, 8, 14);  // сразу тёмный, ещё до первого кадра — без белой вспышки
 
+    pf.hasDiscord = mx::kDiscordAppId[0] != '\0';
     mx::App app(appDataDir(), pf);
     g_app = &app;
     std::string err;
@@ -686,10 +737,28 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         MessageBoxW(hwnd, toWide("Не удалось запустить приложение:\n" + err).c_str(), L"Mixtape", MB_ICONERROR);
         return 1;
     }
+    const std::string dataDir = app.dataDir;
+    const mx::ui::FontRead readFont = [inst, dataDir](mx::ui::FontSource src, const std::string& file) {
+        return readFontFile(inst, dataDir, src, file);
+    };
+    auto fontChoice = [&app] {
+        mx::ui::FontChoice c;
+        c.id = app.lib.getStr("font", "default");
+        c.titlesOnly = app.lib.getBool("fontTitles", false);
+        c.rev = static_cast<int>(app.lib.getNum("fontRev", 0));
+        return c;
+    };
+    mx::ui::FontChoice fontNow = fontChoice();
+    mx::ui::Fonts fonts = mx::ui::buildFonts(io, fontNow, readFont);
+    io.FontGlobalScale = 15.f / 18.f;  // поля ввода ImGui (ui.cpp поправляет под размер текста)
     DxGfx gfx(g_dx);
     mx::ui::Ui ui(app, gfx, fonts);
     g_ui = &ui;
     ui.init();
+
+    std::unique_ptr<mx::DiscordPresence> discord;
+    if (pf.hasDiscord) discord = std::make_unique<mx::DiscordPresence>(mx::kDiscordAppId);
+    PresenceTracker presence;
 
     ShowWindow(hwnd, show);
     if (app.lib.getBool("fullscreen", false)) setFullscreen(hwnd, true);  // как закрыли, так и открываем  // как закрыли, так и открываем
@@ -718,12 +787,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (g_minimized) {
             // свёрнуто: рисовать нечего, но музыка, очередь и таймеры продолжают работать
             app.frame();
+            updateDiscord(discord.get(), app, presence);
             Sleep(40);
             continue;
         }
         // Масштаб интерфейса: интерфейс видит экран в s раз меньше (и мышь в тех же единицах),
         // а готовые вершины растягиваются обратно. Так крупнее/мельче становится всё сразу.
         const float s = std::clamp(static_cast<float>(app.lib.getNum("uiScale", 1.0)), 0.75f, 2.f);
+        // сменили шрифт: пересобираем атлас между кадрами, DirectX заново создаст его текстуру
+        const mx::ui::FontChoice fontWant = fontChoice();
+        if (fontWant != fontNow) {
+            fontNow = fontWant;
+            ImGui_ImplDX11_InvalidateDeviceObjects();
+            fonts = mx::ui::buildFonts(io, fontNow, readFont);
+            ui.setFonts(fonts);
+        }
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         if (s != 1.f) {
@@ -733,6 +811,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         }
         ImGui::NewFrame();
         app.frame();
+        updateDiscord(discord.get(), app, presence);
         ui.frame(dt, io.DisplaySize);
         ImGui::Render();
         if (s != 1.f) {
@@ -749,6 +828,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_dx.sc->Present(1, 0);
     }
+    discord.reset();
     app.shutdown();
     std::_Exit(0);
 }

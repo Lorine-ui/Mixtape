@@ -7,6 +7,7 @@
 
 #include "text.hpp"
 #include "i18n.hpp"
+#include "fontset.hpp"
 #include "ui.hpp"
 #include "imgui_internal.h"  // BringWindowToDisplayFront; после ui.hpp, чтобы были операторы ImVec2
 
@@ -55,13 +56,17 @@ void Ui::drawModal() {
         case Modal::Settings: h = 660; break;
         case Modal::Import: h = 560; break;
         case Modal::NewPlaylist: h = 230; break;
-        case Modal::AddToPlaylist: h = 440; break;
+        case Modal::AddToPlaylist: h = 440.f; break;
+        case Modal::Account: h = app_.acct.loggedIn() ? 540.f : 450.f; break;
         case Modal::OwnLyrics: h = 520; break;
         case Modal::TapSync: h = 520; break;
         case Modal::Teto: h = 420; break;
         case Modal::Confirm: h = 210; break;
-        case Modal::Account: h = app_.acct.loggedIn() ? 480.f : 450.f; break;
-        case Modal::Profile: h = 610; break;
+        case Modal::Profile: {  // высота зависит от числа рядов рамок: на узком экране их больше
+            const int cols = std::max(1, static_cast<int>((w - 56.f - 14.f + 8.f) / 74.f));  // 14 — место под полосу прокрутки
+            h = 552.f + static_cast<float>((Profile::kFrameCount + cols - 1) / cols) * 92.f + 16.f;
+            break;
+        }
         default: break;
     }
     h = std::min(h, W_.y - 32.f);
@@ -82,11 +87,11 @@ void Ui::drawModal() {
         case Modal::Import: modalImport(o, sz); break;
         case Modal::NewPlaylist: modalNewPlaylist(o, sz); break;
         case Modal::AddToPlaylist: modalAddToPlaylist(o, sz); break;
+        case Modal::Account: modalAccount(o, sz); break;
         case Modal::OwnLyrics: modalOwnLyrics(o, sz); break;
         case Modal::TapSync: modalTap(o, sz); break;
         case Modal::Teto: modalTeto(o, sz); break;
         case Modal::Confirm: modalConfirm(o, sz); break;
-        case Modal::Account: modalAccount(o, sz); break;
         case Modal::Profile: modalProfile(o, sz); break;
         default: break;
     }
@@ -276,10 +281,30 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
                                   dm < 0.005f ? std::string("нет") : pct(dm));
             if (so3.active) set("bgDim", Json(static_cast<double>(so3.value) * 0.85));
         }
+        {
+            // своя картинка или GIF на задний фон
+            static const Icon kPickBg = Icon::Files;
+            const std::string bgLabel = customBg_ ? "Другая" : "Выбрать";
+            const float pw = pillWidth(bgLabel, true), rw = customBg_ ? pillWidth("Убрать", false) + 8.f : 0.f;
+            label("Свой фон", customBg_ ? "Сейчас стоит ваша картинка" : "Картинка или GIF на задний фон: PNG, JPG, BMP, GIF", pw + rw);
+            if (customBg_ && pill("##bgReset", cd, ImVec2(x + w - pw - rw, y + 6), ImVec2(rw - 8.f, 36), "Убрать")) resetBg();
+            if (pill("##bgPick", cd, ImVec2(x + w - pw, y + 6), ImVec2(pw, 36), bgLabel, !customBg_, false, &kPickBg)) pickCustomBg();
+            endRow();
+        }
+        if (customBg_) {
+            const std::string fit = app_.lib.getStr("bgFit", "cover");
+            int f = seg("Как заполнять", "Растянуть на весь экран или показать картинку целиком", "##bgFit", {"Заполнить экран", "Целиком"}, fit == "contain" ? 1 : 0);
+            if (f >= 0) set("bgFit", Json(std::string(f == 1 ? "contain" : "cover")));
+        }
+
+        head("ШРИФТ");
+        fontPicker(cd, x, w, y);
 
         head("ФОН И ПАНЕЛИ");
-        if (themeById(cur).deco) toggle("Узоры на фоне", "Рисунок на фоне этой темы", "pattern", true);
-        toggle("Цветные пятна на фоне", themeById(cur).deco ? "Для тем без узора и когда узор выключен" : "Мягкое свечение за интерфейсом", "blobs", true);
+        if (!customBg_) {  // со своим фоном узор и пятна темы не рисуются
+            if (themeById(cur).deco) toggle("Узоры на фоне", "Рисунок на фоне этой темы", "pattern", true);
+            toggle("Цветные пятна на фоне", themeById(cur).deco ? "Для тем без узора и когда узор выключен" : "Мягкое свечение за интерфейсом", "blobs", true);
+        }
         float pa = static_cast<float>(app_.lib.getNum("panelAlpha", 0.6));
         SliderOut so = slide("Плотность панелей", "Насколько непрозрачны боковая панель, поиск и мини-плеер", "##panelA", (pa - 0.2f) / 0.8f, pct(pa));
         if (so.active) set("panelAlpha", Json(0.2 + 0.8 * static_cast<double>(so.value)));
@@ -370,6 +395,8 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         if (ds >= 0) set("deckStyle", Json(std::string(ds == 1 ? "cover" : "vinyl")));
         toggle("Скачивать при добавлении", "Песни из «Моей музыки» сразу сохраняются для офлайна", "autoOff", false);
         toggle("Случайная песня — по вашему вкусу", "Похожее на «Мою музыку» и то, что вы слушаете чаще всего. Выключено — случайный жанр", "tasteRandom", true);
+        if (app_.platform.hasDiscord)
+            toggle("Показывать в Discord", "Что вы слушаете и на какой минуте. Нужен запущенный Discord на компьютере", "discord", true);
 
         head("ТАЙМЕР СНА");
         bool on = app_.sleepAt > 0 || app_.sleepAtEnd;
@@ -442,6 +469,31 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         if (pill("##acctOpen", cd, ImVec2(x + w - 150, y + 6), ImVec2(150, 36), app_.acct.loggedIn() ? "Аккаунт" : "Войти", !app_.acct.loggedIn()))
             openModal(Modal::Account);
         endRow();
+        head("ПРОФИЛЬ");
+        label((acName_ = app_.acct.name()).c_str(), "Ник, фото, цвет и рамка аватарки. Хранится на этом устройстве", 150);
+        if (pill("##profOpen", cd, ImVec2(x + w - 150, y + 6), ImVec2(150, 36), "Профиль", true)) openModal(Modal::Profile);
+        endRow();
+        head("ПЕРЕНОС ИЗ СТАРОЙ ВЕРСИИ");
+        drawText(cd, F_.regular, 13.f, ImVec2(x, y), white(0.55f),
+                 "Моя музыка, плейлисты, свои файлы и скачанные копии из прежней версии Mixtape. То, что уже есть, не задвоится.", w);
+        y += 44;
+        if (app_.legacy.empty()) {
+            drawText(cd, F_.regular, 13.f, ImVec2(x, y), white(0.45f), "Старых библиотек рядом не найдено. Можно выбрать файл вручную.", w);
+            y += 30;
+        }
+        for (std::size_t li = 0; li < app_.legacy.size(); ++li) {
+            const auto& ls = app_.legacy[li];
+            ImGui::PushID(static_cast<int>(li));
+            drawText(cd, F_.bold, 13.f, ImVec2(x, y), white(0.85f), ellipsize(F_.bold, 13.f, ls.dir, w - 150));
+            drawText(cd, F_.regular, 12.f, ImVec2(x, y + 20), white(0.5f), "Песен: " + std::to_string(ls.tracks) + ", плейлистов: " + std::to_string(ls.playlists));
+            if (pill("##lgGo", cd, ImVec2(x + w - 130, y), ImVec2(130, 36), "Перенести", true)) app_.importLegacy(ls.dir);
+            ImGui::PopID();
+            y += 52;
+        }
+        static const Icon kLg = Icon::Import;
+        if (pill("##lgFile", cd, ImVec2(x, y), ImVec2(pillWidth("Выбрать файл library.json", true), 40), "Выбрать файл library.json", false, false, &kLg))
+            app_.importLegacyFile();
+        y += 60;
         head("РЕЗЕРВНАЯ КОПИЯ");
         drawText(cd, F_.regular, 13.f, ImVec2(x, y), white(0.55f),
                  "Песни, плейлисты, фрагменты и тексты в одном файле. Подходит и копия из старого приложения.", w);
@@ -472,7 +524,7 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
             confirm("Стереть всю статистику прослушивания? Это нельзя отменить.", [this] { app_.resetStats(); app_.toast("Статистика сброшена"); });
         endRow();
         head("СБРОС");
-        label("Вернуть вид по умолчанию", "Тема, масштаб, плотность, углы, Тето и прочее. Музыка не тронется.", 130);
+        label("Вернуть вид по умолчанию", "Тема, шрифт, масштаб, плотность, углы, Тето и прочее. Музыка не тронется.", 130);
         if (pill("##reset", cd, ImVec2(x + w - 130, y + 6), ImVec2(130, 36), "Сбросить")) {
             confirm("Вернуть все настройки вида по умолчанию?", [this] {
                 static const std::pair<const char*, double> nums[] = {{"hue", 268}, {"panelAlpha", 0.6}, {"corners", 1}, {"uiScale", 1},
@@ -482,6 +534,8 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
                 for (auto& kv : nums) app_.lib.set(kv.first, Json(kv.second));
                 for (auto& kv : flags) app_.lib.set(kv.first, Json(kv.second));
                 app_.lib.set("theme", Json(std::string("dynamic")));
+                app_.lib.set("font", Json(std::string("default")));
+                app_.lib.set("fontTitles", Json(false));
                 app_.lib.set("deckStyle", Json(std::string("vinyl")));
                 app_.lib.set("startView", Json(std::string("home")));
                 app_.touch();
@@ -496,6 +550,57 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar();
+}
+
+// Плитки шрифтов: буквы этим шрифтом и название. Ниже — где применять и свой файл.
+void Ui::fontPicker(ImDrawList* dl, float x, float w, float& y) {
+    const std::string cur = app_.lib.getStr("font", "default");
+    const int cols = std::max(2, static_cast<int>((w + 10.f) / 140.f));
+    const float cw = (w - 10.f * static_cast<float>(cols - 1)) / static_cast<float>(cols), ch = 72.f;
+    int n = 0;
+    for (int i = 0; i < fontCount(); ++i) {
+        const FontDef& d = fontDef(i);
+        const FontPreview* pv = nullptr;
+        for (const FontPreview& p : F_.previews)
+            if (p.id == d.id) pv = &p;
+        if (!pv) continue;  // этого шрифта на компьютере нет
+        const ImVec2 p0(x + static_cast<float>(n % cols) * (cw + 10.f), y + static_cast<float>(n / cols) * (ch + 10.f));
+        ++n;
+        ImGui::PushID(i + 1300);
+        Hit h = hit("##font", p0, ImVec2(cw, ch));
+        const float k = hv(h.id, h.hovered);
+        const bool on = cur == d.id;
+        dl->AddRectFilled(p0, p0 + ImVec2(cw, ch), on ? alpha(pal_.acc, 0.16f) : white(0.04f + 0.04f * k), radius(14.f));
+        dl->AddRect(p0, p0 + ImVec2(cw, ch), on ? alpha(pal_.acc, 0.85f) : white(0.08f + 0.1f * k), radius(14.f), 0, on ? 1.8f : 1.f);
+        const char* text = "Аа Bb";
+        const float fs = 25.f * pv->fit.k;
+        const ImVec2 ts = pv->font->CalcTextSizeA(fs, 10000.f, 0.f, text);
+        dl->PushClipRect(p0 + ImVec2(4, 2), p0 + ImVec2(cw - 4, ch - 2), true);
+        dl->AddText(pv->font, fs, ImVec2(p0.x + cw / 2 - ts.x / 2, p0.y + 10.f + pv->fit.dy * 25.f), white(on ? 0.98f : 0.85f), text);
+        dl->PopClipRect();
+        const std::string name = ellipsize(F_.regular, 11.5f, d.name, cw - 12.f);
+        const ImVec2 ns = measure(F_.regular, 11.5f, name);
+        drawText(dl, F_.regular, 11.5f, ImVec2(p0.x + cw / 2 - ns.x / 2, p0.y + ch - 21.f), white(on ? 0.9f : 0.5f), name);
+        if (h.clicked && !on) { app_.lib.set("font", Json(std::string(d.id))); app_.touch(); }
+        ImGui::PopID();
+    }
+    y += static_cast<float>((n + cols - 1) / cols) * (ch + 10.f) + 4.f;
+
+    if (app_.platform.pickFont) {
+        static const Icon kPick = Icon::Files;
+        const float pw = pillWidth("Выбрать файл", true);
+        twoLines(dl, x, y + 23, w - pw - 12.f, "Свой шрифт", 15.f, white(0.95f), "Любой файл TTF или OTF с компьютера", 12.5f, white(0.5f));
+        if (pill("##fontPick", dl, ImVec2(x + w - pw, y + 6), ImVec2(pw, 36), "Выбрать файл", false, false, &kPick)) pickCustomFont();
+        y += 64.f;
+    }
+    if (cur != "default") {
+        const bool titles = app_.lib.getBool("fontTitles", false);
+        twoLines(dl, x, y + 14, w, "Где применять", 15.f, white(0.95f), "Мелкий текст в обычном шрифте читается легче", 12.5f, white(0.5f));
+        y += 40.f;
+        const int r = segmented("##fontWhere", dl, ImVec2(x, y), 34.f, {"Весь интерфейс", "Только заголовки"}, titles ? 1 : 0);
+        if (r >= 0 && (r == 1) != titles) { app_.lib.set("fontTitles", Json(r == 1)); app_.touch(); }
+        y += 48.f;
+    }
 }
 
 // ---------- перенос плейлиста ----------
@@ -712,7 +817,7 @@ void Ui::modalAccount(ImVec2 o, ImVec2 sz) {
 
     if (!app_.cloudConfigured()) {
         drawText(dl, F_.regular, 14.f, ImVec2(x, y), white(0.6f),
-                 "Аккаунты ещё не подключены: в приложении не указан проект Firebase (файл app/cloud_config.hpp).", w);
+                 "Аккаунты ещё не подключены: в приложении не указан проект Mixtape chat (файл app/cloud_config.hpp).", w);
         return;
     }
 
@@ -834,28 +939,29 @@ std::string initialOf(const std::string& name) {
 }
 }  // namespace
 
+// Аватарка с рамкой: ей же рисуются и друзья (картинку они приносят свою).
+void Ui::drawAvatarOf(ImDrawList* dl, ImVec2 c, float r, ImTextureID tex, const std::string& name, int color, int frame) {
+    const ImU32 col = profileColor(color);
+    if (frame == 2) glow(dl, c, r * 1.75f, col, (calm() ? 0.5f : 0.45f + 0.15f * std::sin(time_ * 2.2f)), 16);
+    if (tex) {
+        dl->AddImageRounded(tex, c - ImVec2(r, r), c + ImVec2(r, r), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r);
+    } else {
+        dl->AddCircleFilled(c, r, col, 48);
+        std::string init = initialOf(name);
+        float fs = r * 0.95f;
+        ImVec2 is = measure(F_.bold, fs, init);
+        drawText(dl, F_.bold, fs, c - is * 0.5f, IM_COL32(14, 10, 20, 235), init);
+    }
+    drawFrame(dl, c, r, frame, col);
+}
+
 void Ui::drawAvatar(ImDrawList* dl, ImVec2 c, float r) {
     const AccountState& ac = app_.acct;
     if (avatarVer_ != ac.avatarVer) {
         avatarVer_ = ac.avatarVer;
         tex_.setAvatar(ac.prof.avatar);
     }
-    ImU32 col = profileColor(ac.prof.color);
-    int fr = ac.prof.frame;
-    if (fr == 2) glow(dl, c, r * 1.75f, col, (calm() ? 0.5f : 0.45f + 0.15f * std::sin(time_ * 2.2f)), 16);
-    if (ImTextureID t = tex_.avatar()) {
-        dl->AddImageRounded(t, c - ImVec2(r, r), c + ImVec2(r, r), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r);
-    } else {
-        dl->AddCircleFilled(c, r, col, 48);
-        std::string init = initialOf(ac.name());
-        float fs = r * 0.95f;
-        ImVec2 is = measure(F_.bold, fs, init);
-        drawText(dl, F_.bold, fs, c - is * 0.5f, IM_COL32(14, 10, 20, 235), init);
-    }
-    if (fr >= 1) {
-        float th = std::max(1.6f, r * 0.07f);
-        dl->AddCircle(c, r + th * 1.4f, fr == 2 ? white(0.9f) : col, 48, th);
-    }
+    drawAvatarOf(dl, c, r, tex_.avatar(), ac.name(), ac.prof.color, ac.prof.frame);
 }
 
 void Ui::pickImageFile(std::function<void(std::string)> done) {
@@ -886,7 +992,6 @@ void Ui::pickAvatar() {
 void Ui::modalProfile(ImVec2 o, ImVec2 sz) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     AccountState& ac = app_.acct;
-    if (!ac.loggedIn()) { closeModal(); return; }
     if (modalFirst_) { profName_ = ac.prof.name; profStatus_ = ac.prof.status; }
     float x = o.x + 28, w = sz.x - 56, y = o.y + 24;
     drawText(dl, F_.bold, 24.f, ImVec2(x, y), white(0.98f), "Профиль");
@@ -906,7 +1011,14 @@ void Ui::modalProfile(ImVec2 o, ImVec2 sz) {
     if (ah.clicked) pickAvatar();
     float tx = x + 126, tw = w - 126;
     drawText(dl, F_.bold, 20.f, ImVec2(tx, y + 6), white(0.98f), ellipsize(F_.bold, 20.f, ac.name(), tw));
-    drawText(dl, F_.regular, 13.f, ImVec2(tx, y + 34), white(0.45f), ellipsize(F_.regular, 13.f, ac.email, tw));
+    if (ac.loggedIn()) {
+        drawText(dl, F_.regular, 13.f, ImVec2(tx, y + 34), white(0.45f), ellipsize(F_.regular, 13.f, ac.email, tw));
+    } else {
+        const std::string hint = tr("Хранится на этом устройстве") + " · " + tr("Войти");
+        Hit lh = hit("##pfLogin", ImVec2(tx, y + 32), ImVec2(std::min(tw, measure(F_.regular, 13.f, hint).x), 20));
+        drawText(dl, F_.regular, 13.f, ImVec2(tx, y + 34), lh.hovered ? pal_.acc : white(0.45f), ellipsize(F_.regular, 13.f, hint, tw));
+        if (lh.clicked) openModal(Modal::Account);
+    }
     static const Icon kPic = Icon::Import;
     float pw = pillWidth("Сменить фото", true);
     if (pill("##pfPick", dl, ImVec2(tx, y + 60), ImVec2(pw, 38), avatarBusy_ ? "Обработка…" : "Сменить фото", true, false, &kPic)) pickAvatar();
@@ -950,11 +1062,45 @@ void Ui::modalProfile(ImVec2 o, ImVec2 sz) {
     y += d + 22;
 
     cap("РАМКА АВАТАРКИ");
-    int f = segmented("##pfFrame", dl, ImVec2(x, y), 36.f, {"Без рамки", "Кольцо", "Неон"}, ac.prof.frame);
-    if (f >= 0 && f != ac.prof.frame) { ac.prof.frame = f; app_.profileChanged(); }
-    y += 58;
+    {
+        // сетка рамок: у каждой живой предпросмотр на кружке с вашим цветом; не помещается — листается
+        const float cell = 66.f, rowH = cell + 26.f;
+        const int cols = std::max(1, static_cast<int>((w - 14.f + 8.f) / (cell + 8.f)));
+        const int rows = (Profile::kFrameCount + cols - 1) / cols;
+        const float cw = std::floor((w - 14.f - 8.f * static_cast<float>(cols - 1)) / static_cast<float>(cols));  // плитки на всю ширину
+        const float full = static_cast<float>(rows) * rowH;
+        const float gridH = std::min(full, std::max(100.f, sz.y - 568.f));
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::BeginChild("##pfFrames", ImVec2(w, gridH), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        ImDrawList* cd = ImGui::GetWindowDrawList();
+        if (modalFirst_)  // выбранную рамку сразу показываем
+            ImGui::SetScrollY(std::max(0.f, static_cast<float>(ac.prof.frame / cols) * rowH - (gridH - rowH) / 2));
+        const ImVec2 g0 = ImGui::GetCursorScreenPos();
+        for (int i = 0; i < Profile::kFrameCount; ++i) {
+            ImGui::PushID(i);
+            const ImVec2 p0(g0.x + static_cast<float>(i % cols) * (cw + 8.f), g0.y + static_cast<float>(i / cols) * rowH);
+            Hit h = hit("##pfFr", p0, ImVec2(cw, cell + 20.f));
+            const float hk = hv(h.id, h.hovered);
+            const bool on = ac.prof.frame == i;
+            cd->AddRectFilled(p0, p0 + ImVec2(cw, cell + 20.f), on ? alpha(pal_.acc, 0.16f) : white(0.04f + 0.04f * hk), radius(14.f));
+            if (on) cd->AddRect(p0, p0 + ImVec2(cw, cell + 20.f), alpha(pal_.acc, 0.8f), radius(14.f), 0, 1.5f);
+            const ImVec2 cc(p0.x + cw / 2, p0.y + cell / 2 - 3.f);
+            cd->PushClipRect(p0, p0 + ImVec2(cw, cell + 20.f), true);
+            drawAvatarOf(cd, cc, 17.f, 0, ac.name(), ac.prof.color, i);
+            cd->PopClipRect();
+            const std::string nm2 = ellipsize(F_.regular, 11.f, kFrameNames[i], cw - 4.f);
+            const ImVec2 ns = measure(F_.regular, 11.f, nm2);
+            drawText(cd, F_.regular, 11.f, ImVec2(p0.x + cw / 2 - ns.x / 2, p0.y + cell - 3.f), white(on ? 0.95f : 0.55f), nm2);
+            if (h.clicked && !on) { ac.prof.frame = i; app_.profileChanged(); }
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(g0);
+        ImGui::Dummy(ImVec2(1.f, full - 6.f));
+        ImGui::EndChild();
+        y += gridH + 8.f;
+    }
 
-    if (pill("##pfDone", dl, ImVec2(x, y), ImVec2(w, 44), "Готово", true)) openModal(Modal::Account);
+    if (pill("##pfDone", dl, ImVec2(x, y), ImVec2(w, 44), "Готово", true)) closeModal();
 }
 
 }  // namespace mx::ui

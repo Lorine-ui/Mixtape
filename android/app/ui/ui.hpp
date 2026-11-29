@@ -33,6 +33,7 @@ class Ui {
 public:
     Ui(App& app, Gfx& gfx, const Fonts& fonts);
     void init();                                  // после создания окна: загружает картинку Тето
+    void setFonts(const Fonts& fonts);            // после пересборки атласа (выбрали другой шрифт)
     void frame(float dt, ImVec2 display);         // между NewFrame() и Render()
     void onFilesDropped(const std::vector<std::string>& paths);
     bool onBack();                                // кнопка «Назад» телефона: true — что-то закрыли
@@ -69,8 +70,13 @@ private:
     void drawCover(ImDrawList* dl, const Track& t, ImVec2 p, float size, float rounding);
     float hueOf(const std::string& s) const;
     // Заголовок и подпись под ним, по центру midY с учётом настоящей высоты текста (она зависит от размера текста).
+    // Начало подписи можно сделать ссылкой на исполнителя: link->text — это имя, id — id кнопки, clicked — нажали ли.
+    struct SubLink { const char* id = nullptr; std::string text; bool clicked = false; };
     void twoLines(ImDrawList* dl, float x, float midY, float maxW, const std::string& title, float fsT, ImU32 colT,
-                  const std::string& sub, float fsS, ImU32 colS);
+                  const std::string& sub, float fsS, ImU32 colS, SubLink* link = nullptr);
+    void goArtist(const std::string& names, bool strict = false);   // открыть страницу исполнителя (со следующего кадра)
+    bool artistLabel(const char* id, ImDrawList* dl, ImVec2 pos, const std::string& shown, float fs, ImU32 col, const Track& t);
+    void albumShelf(const char* id, const char* heading, const std::vector<YtmAlbum>& list, bool& open, float w, float& y);
     void updatePalette();
     const ThemeDef& theme() const;
     bool setting(const char* k, bool def) const { return app_.lib.getBool(k, def); }
@@ -86,6 +92,9 @@ private:
     void shortcuts();
     void toggleFullscreen();
     void pickCustomTeto();    // своя картинка или GIF вместо Тето (копируется в папку данных)
+    void pickCustomBg();      // выбрать свою картинку или GIF для заднего фона
+    void resetBg();           // убрать свой фон
+    bool drawCustomBg(ImDrawList* dl);  // true — свой фон нарисован
     void resetTeto();         // вернуть встроенную Тето  // F11, Alt+Enter или кнопка справа вверху
     void openModal(Modal m);
     void closeModal();
@@ -95,6 +104,8 @@ private:
     void viewHome(ImVec2 size);
     void viewList(ImVec2 size);
     void viewStats(ImVec2 size);   // страница «Статистика»
+    std::string acctEmail_, acctPass_;  // поля окна «Аккаунт» (пароль стирается сразу после входа)
+    bool acctCreate_ = false;           // вкладка «Регистрация»
     void listHeader(float w, const std::string& title, const std::string& sub, const std::vector<const Track*>& list, float& y);
     void rows(const std::vector<const Track*>& list, float w, bool inPlaylist, const char* ctx);
     void row(const Track& t, const std::vector<std::string>& ids, ImVec2 pos, float w, int index, bool inPlaylist);
@@ -114,17 +125,22 @@ private:
     void modalImport(ImVec2 origin, ImVec2 size);
     void modalNewPlaylist(ImVec2 origin, ImVec2 size);
     void modalAddToPlaylist(ImVec2 origin, ImVec2 size);
+    void modalAccount(ImVec2 origin, ImVec2 size);
     void modalOwnLyrics(ImVec2 origin, ImVec2 size);
     void modalTap(ImVec2 origin, ImVec2 size);
     void modalTeto(ImVec2 origin, ImVec2 size);
     void modalConfirm(ImVec2 origin, ImVec2 size);
-    void modalAccount(ImVec2 origin, ImVec2 size);
     void modalProfile(ImVec2 origin, ImVec2 size);
     // профиль: аватарка (картинка или первая буква на цвете профиля) с рамкой; r — радиус
     void drawAvatar(ImDrawList* dl, ImVec2 center, float r);
+    void drawAvatarOf(ImDrawList* dl, ImVec2 center, float r, ImTextureID tex, const std::string& name, int color, int frame);
+    void drawFrame(ImDrawList* dl, ImVec2 center, float r, int frame, ImU32 col);
+    static const char* const kFrameNames[Profile::kFrameCount];
     ImU32 profileColor(int i) const;
     void pickImageFile(std::function<void(std::string)> done);  // окно выбора картинки (на телефоне — системное)
     void pickAvatar();
+    void fontPicker(ImDrawList* dl, float x, float w, float& y);   // плитки шрифтов в настройках (modals.cpp)
+    void pickCustomFont();
     // перекраска темы: свой оттенок (tint_<id>) и глубина фона (bgLevel)
     float themeHue(const ThemeDef& th) const;
     ImVec4 themeBg(const ThemeDef& th) const;
@@ -167,7 +183,23 @@ private:
     std::string hoverTip_;  // текст подсказки, собранный на лету (tip() хранит только указатель на время кадра)
     ViewKind lastView_ = ViewKind::Home;
     std::string lastPlaylist_;
+    // ---- «Назад» и «Вперёд» как в браузере: история открытых страниц ----
+    struct NavEntry {
+        ViewKind v = ViewKind::Home;
+        std::string key;   // запрос поиска («q:…»), плейлист, исполнитель, альбом или друг; у остальных страниц пусто
+        bool operator==(const NavEntry& o) const { return v == o.v && key == o.key; }
+    };
+    std::vector<NavEntry> hist_;
+    int histPos_ = -1;
+    std::string navKey() const;
+    void trackNav();                         // раз в кадр: новая страница дописывается в историю
+    void goHistory(int delta);               // -1 назад, +1 вперёд
+    bool canBack() const { return histPos_ > 0; }
+    bool canFwd() const { return histPos_ >= 0 && histPos_ + 1 < static_cast<int>(hist_.size()); }
+    bool navButton(const char* id, ImDrawList* dl, ImVec2 center, bool back, bool enabled);
     double viewStart_ = 0;
+    bool scrollTop_ = false;                  // при смене страницы список прокручивается в начало
+    bool albumsOpen_ = false, singlesOpen_ = false;  // раскрыты ли все альбомы / синглы исполнителя
 
     // поиск, ползунки
     std::string searchBuf_, searchSent_;
@@ -180,8 +212,6 @@ private:
     Modal modal_ = Modal::None;
     int settingsTab_ = 0, importTab_ = 0;
     std::string importLink_, importName_, importList_, newPlName_, ownLyrics_, confirmText_;
-    std::string acctEmail_, acctPass_;  // поля окна «Аккаунт» (пароль стирается сразу после входа)
-    bool acctCreate_ = false;           // вкладка «Регистрация»
     std::string profName_, profStatus_, acName_;  // поля окна «Профиль»
     int avatarVer_ = -1;                // какая версия аватарки загружена в текстуру
     bool avatarBusy_ = false;           // картинка для аватарки обрабатывается
@@ -191,6 +221,7 @@ private:
     bool fullFocus_ = false;
     bool started_ = false;
     bool customTeto_ = false; // вместо Тето — своя картинка
+    bool customBg_ = false;   // на заднем фоне — своя картинка или GIF
     bool mobile_ = false;     // телефон: сенсорный интерфейс
     std::map<ImGuiID, float> scrollVel_;
     ImGuiID dragWin_ = 0;
