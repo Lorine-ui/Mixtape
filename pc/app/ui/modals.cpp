@@ -67,7 +67,7 @@ void Ui::drawModal() {
         case Modal::Rename: h = 210; break;
         case Modal::EditTrack: h = 420; break;
         case Modal::Recap: h = 700; break;
-        case Modal::Welcome: h = welcomeStep_ == 0 && welcomeLang_ ? 540.f : 580.f; break;
+        case Modal::Welcome: h = welcomeStep_ == 0 && welcomeLang_ ? 540.f : 640.f; break;
         case Modal::Profile: {  // высота зависит от числа рядов рамок: на узком экране их больше
             const int cols = std::max(1, static_cast<int>((w - 56.f - 14.f + 8.f) / 74.f));  // 14 — место под полосу прокрутки
             h = 552.f + static_cast<float>((Profile::kFrameCount + cols - 1) / cols) * 92.f + 16.f;
@@ -916,36 +916,59 @@ void Ui::modalConfirm(ImVec2 o, ImVec2 sz) {
 void Ui::modalWelcome(ImVec2 o, ImVec2 sz) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float x = o.x + 28, w = sz.x - 56;
-    struct Slide { Icon ic; const char* title; const char* body; };
-    static const Slide kSlides[] = {
-        {Icon::Note, "Добро пожаловать!", "Mixtape — это место, где живёт твоя музыка. Давай я быстро покажу, как всё работает. Это совсем просто!"},
-        {Icon::Search, "Найди песню", "Нажми на лупу и напиши название песни или имя певца. Потом нажми на песню, которая тебе нравится."},
-        {Icon::Play, "Включи музыку", "Нажми на кнопку со стрелкой, и песня заиграет. Две полоски — это пауза. Стрелки по бокам включают другую песню."},
-        {Icon::HeartFilled, "Поставь сердечко", "Если песня понравилась, нажми на сердечко. Она сохранится в «Моей музыке», и ты всегда её найдёшь."},
-        {Icon::Plus, "Свои коробочки", "Кнопка с плюсом складывает песни в плейлист — это как коробочка для любимых песен. Можно сделать много коробочек."},
-        {Icon::Gear, "Подгони под себя", "В настройках можно выбрать цвета, шрифт, язык и рамку для аватарки. Эту инструкцию можно открыть снова в настройках."},
+    // каждый шаг — значок настоящей кнопки и одна короткая фраза рядом
+    struct Step { Icon ic; const char* text; };
+    struct Slide { Icon ic; const char* title; Step steps[3]; };
+    const bool m = false;  // это компьютер; в телефонной сборке здесь телефонные подсказки
+    const Slide kSlides[] = {
+        {Icon::Note, "Добро пожаловать!", {{Icon::Search, "Найди любую песню"}, {Icon::HeartFilled, "Сохрани то, что нравится"}, {Icon::Download, "Слушай даже без интернета"}}},
+        {Icon::Search, "Найди песню", {{Icon::Search, "Нажми на строку поиска вверху."}, {Icon::Note, "Напиши название песни или имя певца."}, {Icon::Play, "Нажми на песню — она заиграет."}}},
+        {Icon::Play, "Включи музыку", {{Icon::Play, "Эта кнопка включает и ставит на паузу."}, {Icon::Next, "Эта — включает следующую песню."},
+            {Icon::Expand, m ? "Нажми на полоску с песней внизу: откроется большой проигрыватель и текст." : "Нажми на обложку внизу: откроется большой проигрыватель и текст."}}},
+        {Icon::HeartFilled, "Поставь сердечко", {{Icon::Heart, "Сердечко — песня попадёт в «Мою музыку»."}, {Icon::Download, "Стрелка вниз — песня будет играть без интернета."},
+            {Icon::Plus, "Плюс — положить песню в плейлист, как в коробочку."}}},
+        {Icon::Plus, "Свои коробочки", {{Icon::Note, m ? "Все плейлисты лежат в «Ещё» внизу." : "Все плейлисты — в панели слева. Плюс создаёт новый."},
+            {Icon::Queue, "Кнопка «Порядок»: тяни песни за полоски и меняй их местами."}, {Icon::Import, "Кнопка «Поделиться» отправляет плейлист другу."}}},
+        {Icon::Loop, "Ничего не потеряется", {{Icon::Trash, "Удалил по ошибке? Нажми «Вернуть» — кнопка появится сверху."},
+            {Icon::Loop, m ? "Забыл, что играло? Открой «Ещё» → «Недавно слушали»." : "Забыл, что играло? Открой слева «Недавно слушали»."},
+            {Icon::Files, "«Перенести плейлист» забирает песни из Spotify и YouTube."}}},
+        {Icon::Gear, "Подгони под себя", {{Icon::Gear, m ? "«Ещё» → «Настройки»: цвета, язык и шрифт." : "«Настройки» слева внизу: цвета, язык и шрифт."},
+            {Icon::User, m ? "«Ещё» → «Аккаунт»: войди, и музыка будет на всех устройствах." : "Кружок вверху справа — профиль и вход в аккаунт."},
+            {Icon::Sparkle, "Эту инструкцию можно открыть снова в настройках."}}},
     };
     const int n = static_cast<int>(sizeof(kSlides) / sizeof(kSlides[0]));
+    welcomeStep_ = std::clamp(welcomeStep_, 0, n);
     const bool langStep = welcomeStep_ == 0 && welcomeLang_;
     const int first = welcomeLang_ ? 0 : 1;  // из настроек язык не спрашиваем
     const int last = n;                      // шаги 1..n — слайды
     const float by = o.y + sz.y - 66;
     const float dim = 18.f;
 
+    // середина прокручивается: на низком экране текст не налезает на кнопки
+    const float top = o.y + 24.f;
+    ImGui::SetCursorScreenPos(ImVec2(o.x, top));
+    ImGui::PushID(welcomeStep_);
+    ImGui::BeginChild("##wlBody", ImVec2(sz.x, std::max(60.f, by - 94.f - top)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    touchScroll();
+    ImDrawList* cd = ImGui::GetWindowDrawList();
+    const bool tight = sz.y < 620.f;  // невысокий экран: без большого значка и с меньшими промежутками
+    const float start = top - ImGui::GetScrollY();
+    float y = start;
     if (langStep) {
-        float y = o.y + 36;
-        drawText(dl, F_.bold, 26.f, ImVec2(x, y), white(0.98f), "Выберите язык", w - 40);
-        y += 44;
-        drawText(dl, F_.regular, 15.f, ImVec2(x, y), white(0.62f), "Привет! Выбери язык, который тебе удобен. Его можно поменять потом в настройках.", w);
-        y += 70;
+        y += tight ? 2 : 12;
+        drawText(cd, F_.bold, 26.f, ImVec2(x, y), white(0.98f), "Выберите язык", w - 40);
+        y += (tight ? 8 : 16) + measure(F_.bold, 26.f, "Выберите язык", w - 40).y;
+        const char* hello = "Привет! Выбери язык, который тебе удобен. Его можно поменять потом в настройках.";
+        drawText(cd, F_.regular, 15.f, ImVec2(x, y), white(0.62f), hello, w);
+        y += (tight ? 10 : 22) + measure(F_.regular, 15.f, hello, w).y;
         int cur = languageFromId(app_.lib.getStr("lang", "en"));
         float px = x;
         for (int i = 0; i < languageCount(); ++i) {
             std::string nm = languageName(i);
             float pw = pillWidth(nm, i == cur) + 8.f;
-            if (px + pw > x + w + 0.5f) { px = x; y += 46; }
+            if (px + pw > x + w + 0.5f) { px = x; y += tight ? 40 : 46; }
             ImGui::PushID(i + 700);
-            if (pill("##wlng", dl, ImVec2(px, y), ImVec2(pw, 38), nm, i == cur) && i != cur) {
+            if (pill("##wlng", cd, ImVec2(px, y), ImVec2(pw, tight ? 34.f : 38.f), nm, i == cur) && i != cur) {
                 app_.lib.set("lang", Json(std::string(languageId(i))));
                 app_.touch();
                 readPrefs();
@@ -953,18 +976,36 @@ void Ui::modalWelcome(ImVec2 o, ImVec2 sz) {
             ImGui::PopID();
             px += pw + 8;
         }
+        y += tight ? 38 : 46;
     } else {
         const Slide& s = kSlides[std::clamp(welcomeStep_, 1, n) - 1];
-        ImVec2 c(o.x + sz.x * 0.5f, o.y + 112);
-        glow(dl, c, 92.f, alpha(pal_.acc, 0.55f), 0.8f);
-        dl->AddCircleFilled(c, 62.f, alpha(pal_.acc, 0.22f), 64);
-        dl->AddCircle(c, 62.f, alpha(pal_.acc, 0.7f), 64, 2.f);
-        icon(dl, s.ic, c, 60.f, white(0.97f));
-        float ty = o.y + 206;
-        float tw = measure(F_.bold, 28.f, s.title).x;
-        drawText(dl, F_.bold, 28.f, ImVec2(o.x + (sz.x - std::min(tw, w)) * 0.5f, ty), white(0.98f), s.title, w);
-        drawText(dl, F_.regular, 17.f, ImVec2(x, ty + 56), white(0.74f), s.body, w);
+        if (!tight) {
+            ImVec2 c(o.x + sz.x * 0.5f, y + 52);
+            glow(cd, c, 62.f, alpha(pal_.acc, 0.55f), 0.8f);
+            cd->AddCircleFilled(c, 40.f, alpha(pal_.acc, 0.22f), 48);
+            cd->AddCircle(c, 40.f, alpha(pal_.acc, 0.7f), 48, 2.f);
+            icon(cd, s.ic, c, 40.f, white(0.97f));
+            y += 110;
+        } else {
+            y += 24;  // под крестиком
+        }
+        const ImVec2 ts = measure(F_.bold, 25.f, s.title, w);
+        drawText(cd, F_.bold, 25.f, ImVec2(o.x + (sz.x - std::min(ts.x, w)) * 0.5f, y), white(0.98f), s.title, w);
+        y += ts.y + (tight ? 16 : 22);
+        const float tx = x + 54.f, tw = w - 54.f;
+        for (const Step& st : s.steps) {
+            const float th = measure(F_.regular, 16.f, st.text, tw).y;
+            const float rh = std::max(42.f, th);
+            cd->AddCircleFilled(ImVec2(x + 20, y + rh / 2), 20.f, alpha(pal_.acc, 0.18f), 32);
+            icon(cd, st.ic, ImVec2(x + 20, y + rh / 2), 20.f, pal_.acc);
+            drawText(cd, F_.regular, 16.f, ImVec2(tx, y + (rh - th) / 2), white(0.86f), st.text, tw);
+            y += rh + (tight ? 10 : 16);
+        }
     }
+    ImGui::SetCursorPos(ImVec2(0, 0));
+    ImGui::Dummy(ImVec2(1, std::max(1.f, y - start)));
+    ImGui::EndChild();
+    ImGui::PopID();
 
     // точки-шаги
     {
@@ -973,7 +1014,7 @@ void Ui::modalWelcome(ImVec2 o, ImVec2 sz) {
         for (int i = first; i <= last; ++i) {
             bool on = i == welcomeStep_;
             float cx = dx + static_cast<float>(i - first) * dim;
-            dl->AddCircleFilled(ImVec2(cx, by - 80), on ? 5.f : 3.5f, on ? pal_.acc : white(0.25f), 16);
+            dl->AddCircleFilled(ImVec2(cx, by - 78), on ? 5.f : 3.5f, on ? pal_.acc : white(0.25f), 16);
         }
     }
 

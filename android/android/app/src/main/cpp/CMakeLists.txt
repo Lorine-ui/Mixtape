@@ -40,7 +40,9 @@ target_include_directories(mixtape PRIVATE
     ${MX}/core ${MX}/app ${MX}/app/ui ${MX}/app/audio ${MX}/app/net ${CMAKE_CURRENT_SOURCE_DIR}
     ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp
     ${miniaudio_SOURCE_DIR} ${stb_SOURCE_DIR})
-target_compile_definitions(mixtape PRIVATE IMGUI_IMPL_OPENGL_ES3)
+# 32-битные номера вершин: в окне настроек их больше 65 536, а OpenGL ES 3.0 не умеет смещать начало —
+# с 16-битными поверх экрана появлялась косая полоса из перепутанных треугольников
+target_compile_definitions(mixtape PRIVATE IMGUI_IMPL_OPENGL_ES3 "ImDrawIdx=unsigned int")
 # ANativeActivity_onCreate должна остаться видимой для системы
 set_target_properties(mixtape PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
 target_link_libraries(mixtape PRIVATE native_app_glue android log EGL GLESv3 mediandk OpenSLES)
