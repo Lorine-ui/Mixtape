@@ -117,6 +117,10 @@ uint64_t Mixer::render(float* out, uint64_t frames) {
         }
         produced += made;
     }
+    if (!eq_.flat() || trackGain_ != 1.f) {
+        if (!eq_.flat()) eq_.process(out, produced);
+        for (uint64_t i = 0; i < produced * 2; ++i) out[i] = softLimit(out[i] * trackGain_);
+    }
     pos_ = (static_cast<double>(bufStart_) + phase_) / sr_;
     return produced;
 }

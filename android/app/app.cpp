@@ -1,9 +1,12 @@
 #include "app.hpp"
+#include "dupes.hpp"
+#include "version.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include <set>
 
 #include "text.hpp"
 
@@ -138,7 +141,9 @@ void App::shutdown() {
     lib.set("vol", Json(static_cast<double>(volume)));
     lib.save((P(dataDir) / "library.json").u8string(), &e);
     saveLyricsCache();
+    purgeUndo();
     stop_ = true;
+    cancelFolderSave();
     cancelLoad_->store(true);
     player.pause();
 }
@@ -246,15 +251,24 @@ void App::frame() {
         if (!lib.save((P(dataDir) / "library.json").u8string(), &e)) toast("Не удалось сохранить данные: " + e);
     }
     if (lyCacheDirty_) saveLyricsCache();
+    applySound();
     maybePrefetch();
+    maybeCrossfade();
+    if (t >= updateAt_) { updateAt_ = t + 24 * 3600; checkUpdates(); }
+    if (platform.takeShared && t >= shareAt_) {
+        shareAt_ = t + 0.5;
+        const std::string s = platform.takeShared();
+        if (!s.empty()) addShared(s);
+    }
     // уведомление «что играет» (телефон): только при изменении
     if (platform.nowPlaying) {
         bool playing = cur && (isPlaying() || loading);
-        std::string id = cur ? cur->id : std::string();
+        const std::string cover = !cur ? std::string() : cur->ownCover.empty() ? cur->cover : "file:" + cur->ownCover;
+        std::string id = cur ? cur->id + "\n" + cur->title + "\n" + cur->artist + "\n" + cover : std::string();
         if (playing != npPlaying_ || id != npId_) {
             npPlaying_ = playing;
             npId_ = id;
-            if (cur) platform.nowPlaying(playing, cur->title, cur->artist);
+            if (cur) platform.nowPlaying(playing, cur->title, cur->artist, cover);
         }
     }
 
@@ -296,8 +310,12 @@ std::vector<const Track*> App::topTracks(std::size_t n) {
 // ---------- навигация и поиск ----------
 
 void App::openView(ViewKind v, const std::string& playlistId) {
+    if (v != view || playlistId != viewPlaylist) listFilter.clear();
     view = v;
     viewPlaylist = playlistId;
+    if (v == ViewKind::History)
+        for (const TrackStat* r : stats.recent(100))
+            if (!lib.has(r->track.id)) cache_[r->track.id] = r->track;
 }
 
 void App::openArtist(const std::string& names, bool strict) {
@@ -364,7 +382,272 @@ void App::openAlbum(const YtmAlbum& a) {
     });
 }
 
+// Поиск и порядок — только в своих списках; у поиска, альбомов и подборок порядок задан источником.
 std::vector<const Track*> App::currentList() const {
+    std::vector<const Track*> out = baseList();
+    listTotal = out.size();
+    if (view != ViewKind::Library && view != ViewKind::Playlist && view != ViewKind::Offline && view != ViewKind::Clips) return out;
+    const std::string q = lower(trim(listFilter));
+    if (!q.empty())
+        out.erase(std::remove_if(out.begin(), out.end(), [&](const Track* t) {
+            return lower(t->title).find(q) == std::string::npos && lower(t->artist).find(q) == std::string::npos;
+        }), out.end());
+    const int sort = static_cast<int>(lib.getNum("listSort", 0));
+    if (sort == 1 || sort == 2) {
+        std::vector<std::pair<std::string, const Track*>> keyed;
+        for (const Track* t : out) keyed.push_back({sort == 1 ? lower(t->title) : lower(t->artist) + "\n" + lower(t->title), t});
+        std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] = keyed[i].second;
+    } else if (sort == 3) {
+        std::reverse(out.begin(), out.end());
+    }
+    return out;
+}
+
+// ---------- своё название и обложка ----------
+
+void App::editTrack(const Track& src, const std::string& title, const std::string& artist) {
+    const std::string name = trim(title);
+    if (name.empty()) return;
+    Track& a = lib.add(src);
+    a.title = name;
+    a.artist = trim(artist);
+    syncCopies(a);
+    touch();
+    toast("Изменения сохранены");
+}
+
+void App::setTrackCover(const Track& src, const std::string& imagePath) {
+    std::string out;
+    std::error_code ec;
+    if (!imagePath.empty()) {
+        std::string bytes, err;
+        if (!readFile(imagePath, bytes) || bytes.empty() || bytes.size() > (20u << 20)) { toast("Не получилось прочитать картинку"); return; }
+        fs::create_directories(P(dataDir) / "covers", ec);
+        out = (P(dataDir) / "covers" / (newId() + ".img")).u8string();
+        if (!writeFileAtomic(out, bytes, &err)) { toast("Не получилось прочитать картинку"); return; }
+    }
+    Track& a = lib.add(src);
+    if (!a.ownCover.empty()) fs::remove(P(a.ownCover), ec);
+    a.ownCover = out;
+    syncCopies(a);
+    touch();
+}
+
+// копии песни в поиске и в проигрывателе показывают то же, что библиотека
+void App::syncCopies(const Track& a) {
+    auto apply = [&](Track& t) {
+        if (t.id != a.id) return;
+        t.title = a.title;
+        t.artist = a.artist;
+        t.ownCover = a.ownCover;
+    };
+    for (auto& kv : cache_) apply(kv.second);
+    for (auto& t : results) apply(t);
+    if (cur) apply(*cur);
+}
+
+// ---------- «Поделиться» ----------
+
+void App::addShared(const std::string& text) {
+    // приложения присылают и текст вокруг ссылки: берём только саму ссылку
+    std::string link = trim(text);
+    const std::size_t at = link.find("http");
+    if (at != std::string::npos) {
+        const std::size_t end = link.find_first_of(" \r\n\t", at);
+        link = link.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    }
+    if (link.empty()) return;
+    if (at == std::string::npos) { search(link); return; }  // просто название — ищем
+    if (!online) { toast("Нет интернета: ссылку не открыть"); return; }
+    const bool video = link.find("youtu") != std::string::npos && !ytVideoId(link).empty() && ytListId(link).empty();
+    if (video) {
+        toast("Получаю песню по ссылке…");
+        const std::string id = ytVideoId(link);
+        async([this, id] {
+            Track t = net_->ytFromLink(id);
+            post([this, t] {
+                if (!lib.has(t.id)) toggleFavorite(t);
+                openView(ViewKind::Library);
+                toast("Добавлено в «Мою музыку»: " + t.title);
+            });
+        });
+    } else if (parseSpotifyLink(link).ok() || !ytListId(link).empty() || (isScLink(link) && link.find("/sets/") != std::string::npos)) {
+        importPrefill = link;
+        openImportModal = true;
+        startImportLink(link);
+    } else {
+        search(link);
+    }
+}
+
+// ---------- новые версии ----------
+
+void App::checkUpdates() {
+    if (!online || !lib.getBool("updates", true)) return;
+    async([this] {
+        std::string tag;
+        try {
+            HttpOptions o;
+            o.headers = {{"User-Agent", "Mixtape"}, {"Accept", "application/vnd.github+json"}};
+            o.timeoutMs = 12000;
+            o.maxBytes = 2u << 20;
+            const HttpResponse r = http_->request(kReleaseApi, o);
+            if (r.ok()) tag = Json::parse(r.body)["tag_name"].asStr();
+        } catch (const std::exception&) {}
+        post([this, tag] {
+            if (tag.empty() || !newerVersion(tag, kVersion) || tag == newVersion) return;
+            newVersion = tag;
+            toast("Вышла новая версия Mixtape: " + tag);
+        });
+    });
+}
+
+// ---------- «Вернуть» после удаления ----------
+
+namespace {
+constexpr double kUndoSec = 10.0;
+}
+
+// Файл офлайн-копии: пока удаление можно отменить, не стираем, а откладываем в сторону.
+void App::discard(const std::string& path) {
+    std::error_code ec;
+    if (!capturing_) { fs::remove(P(path), ec); return; }
+    if (!fs::exists(P(path), ec)) return;
+    const std::string aside = path + ".trash";
+    fs::remove(P(aside), ec);
+    fs::rename(P(path), P(aside), ec);
+    if (!ec) undo_.files.push_back({path, aside});
+}
+
+void App::purgeUndo() {
+    std::error_code ec;
+    for (const auto& f : undo_.files) fs::remove(P(f.second), ec);
+    undo_ = Removal();
+}
+
+void App::undoable(const std::function<void()>& op) {
+    if (capturing_) { op(); return; }  // удаление внутри удаления: запоминается одним разом
+    purgeUndo();                       // прошлое удаление отменить уже нельзя
+    const std::map<std::string, Track> tracks = lib.tracks;
+    const std::vector<Playlist> lists = lib.playlists;
+    capturing_ = true;
+    op();
+    capturing_ = false;
+    for (const auto& [id, t] : tracks) {
+        const Track* now_ = lib.find(id);
+        if (!now_) { undo_.tracks[id] = t; ++undo_.count; }
+        else if (t.off && !now_->off) { undo_.tracks[id] = t; ++undo_.count; }  // удалена только офлайн-копия
+    }
+    for (std::size_t i = 0; i < lists.size(); ++i) {
+        const Playlist* p = lib.playlist(lists[i].id);
+        if (!p) { undo_.lists.push_back({lists[i], {}, i}); undo_.playlistGone = true; continue; }
+        if (p->ids == lists[i].ids) continue;
+        undo_.lists.push_back({lists[i], p->ids, i});
+        if (undo_.tracks.empty() && lists[i].ids.size() > p->ids.size()) undo_.count += static_cast<int>(lists[i].ids.size() - p->ids.size());
+    }
+    if (!undo_.tracks.empty() || !undo_.lists.empty()) undo_.until = now() + kUndoSec;
+}
+
+std::string App::undoText() const {
+    if (undo_.until <= now()) return std::string();
+    if (undo_.playlistGone) return "Плейлист удалён";
+    return "Удалено: " + std::to_string(std::max(1, undo_.count));
+}
+
+void App::undoRemove() {
+    if (undo_.until <= 0) return;
+    for (const auto& [id, t] : undo_.tracks) lib.tracks[id] = t;
+    std::error_code ec;
+    for (const auto& f : undo_.files) {
+        if (fs::exists(P(f.first), ec)) fs::remove(P(f.second), ec);  // уже скачали заново
+        else fs::rename(P(f.second), P(f.first), ec);
+    }
+    for (const auto& l : undo_.lists) {
+        Playlist* p = lib.playlist(l.before.id);
+        if (!p) {
+            lib.playlists.insert(lib.playlists.begin() + static_cast<std::ptrdiff_t>(std::min(l.index, lib.playlists.size())), l.before);
+            continue;
+        }
+        // то, что добавили уже после удаления, остаётся в конце
+        std::vector<std::string> ids = l.before.ids;
+        for (const auto& id : p->ids)
+            if (std::find(l.after.begin(), l.after.end(), id) == l.after.end() && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+        p->ids = ids;
+    }
+    undo_ = Removal();
+    touch();
+    toast("Вернули");
+}
+
+void App::deletePlaylist(const std::string& id) {
+    undoable([this, id] { lib.removePlaylist(id); });
+    touch();
+}
+
+void App::deleteClip(const std::string& id) {
+    undoable([this, id] { lib.remove(id); });
+    touch();
+}
+
+// ---------- порядок песен в плейлисте ----------
+
+void App::movePlaylistTrack(const std::string& playlistId, const std::string& trackId, const std::string& beforeId) {
+    Playlist* p = lib.playlist(playlistId);
+    if (!p || trackId == beforeId) return;
+    auto from = std::find(p->ids.begin(), p->ids.end(), trackId);
+    if (from == p->ids.end()) return;
+    p->ids.erase(from);
+    p->ids.insert(beforeId.empty() ? p->ids.end() : std::find(p->ids.begin(), p->ids.end(), beforeId), trackId);
+    touch();
+}
+
+// ---------- плейлист для друга ----------
+
+void App::sharePlaylist(const std::string& id) {
+    const Playlist* p = lib.playlist(id);
+    if (!p) return;
+    Library out;
+    Playlist copy = *p;
+    copy.cover.clear();
+    copy.ids.clear();
+    int skipped = 0;
+    for (const auto& tid : p->ids) {
+        const Track* t = lib.find(tid);
+        if (!t || t->source == "local" || (t->clip && t->parent.rfind("local:", 0) == 0)) { ++skipped; continue; }  // чужому устройству такой файл недоступен
+        Track c = *t;
+        c.off = false;
+        c.offSize = 0;
+        c.ownCover.clear();
+        out.tracks[tid] = c;
+        copy.ids.push_back(tid);
+    }
+    if (copy.ids.empty()) { toast("В плейлисте только свои файлы — их так не передать"); return; }
+    out.playlists.push_back(copy);
+    const std::string note = skipped ? " (без своих файлов: " + std::to_string(skipped) + ")" : std::string();
+    std::string name;
+    for (char c : p->name)
+        if (static_cast<unsigned char>(c) >= 32 && std::string("\\/:*?\"<>|").find(c) == std::string::npos) name += c;
+    name = trim(clipChars(name, 40));
+    if (name.empty()) name = "playlist";
+    name += ".mixtape.json";
+    const std::string data = out.toJson().dump(2);
+    std::string err;
+    if (platform.publishFile) {  // телефон: файл в «Загрузки» и сразу окно «Поделиться»
+        const std::string tmp = (P(dataDir) / P(name)).u8string();
+        std::string where;
+        if (writeFileAtomic(tmp, data, &err)) where = platform.publishFile(tmp, "share");
+        toast(where.empty() ? std::string("Не удалось сохранить плейлист") : "Плейлист сохранён: " + where + note, 5.0);
+        return;
+    }
+    if (!platform.pickSavePath) return;
+    const std::string path = platform.pickSavePath(name);
+    if (path.empty()) return;
+    if (writeFileAtomic(path, data, &err)) toast("Плейлист сохранён — отправьте этот файл другу" + note, 5.0);
+    else toast("Не удалось сохранить плейлист");
+}
+
+std::vector<const Track*> App::baseList() const {
     std::vector<const Track*> out;
     switch (view) {
         case ViewKind::Search:
@@ -373,6 +656,14 @@ std::vector<const Track*> App::currentList() const {
         case ViewKind::Library: return lib.list([](const Track& t) { return !t.clip; });
         case ViewKind::Clips: return lib.list([](const Track& t) { return t.clip; });
         case ViewKind::Offline: return lib.list([](const Track& t) { return t.off && !t.clip; });
+        case ViewKind::History: {
+            std::vector<const Track*> out;
+            for (const TrackStat* r : stats.recent(100)) {
+                const Track* t = getTrack(r->track.id);
+                out.push_back(t ? t : &r->track);
+            }
+            return out;
+        }
         case ViewKind::ForYou:
             for (auto& t : recs) out.push_back(&t);
             break;
@@ -483,6 +774,10 @@ bool App::playableNow(const std::string& id) const {
 
 void App::playFrom(const std::vector<std::string>& ids, const std::string& id) {
     queue.set(ids, id);
+    if (queue.shuffle) {
+        queueOrder_ = queue.ids;
+        shuffleUpcoming(queue, [](int n) { return randInt(n); }, true);
+    }
     if (const Track* t = getTrack(id)) play(*t);
 }
 
@@ -508,20 +803,22 @@ void App::play(const Track& t) {
     loading = true;
     loadProgress = 0;
     playError.clear();
+    const double fade = fadeNext_;
+    fadeNext_ = 0;
     ly.data = Lyrics();
     ly.message.clear();
     peaks.clear();
     peaksFor_.clear();
-    player.pause();
+    if (fade <= 0) player.pause();  // при плавном переходе прежняя доигрывает
     segment = lib.segmentFor(t);
     int token = ++loadToken_;
     cancelLoad_->store(true);
     cancelLoad_ = std::make_shared<std::atomic<bool>>(false);
-    startPlayback(t, token);
+    startPlayback(t, token, fade);
     if (ly.open) loadLyrics(false);
 }
 
-void App::startPlayback(const Track& t, int token) {
+void App::startPlayback(const Track& t, int token, double fadeSec) {
     // всё, что читает библиотеку, решаем здесь, в потоке интерфейса
     enum Kind { Offline, Local, Ready, Net } kind = Net;
     std::string path;
@@ -534,7 +831,7 @@ void App::startPlayback(const Track& t, int token) {
     auto snap = snapshot(false);
     std::string base = t.baseId();
 
-    async([this, t, token, kind, path, ready, seg, cancel, snap, base]() mutable {
+    async([this, t, token, kind, path, ready, seg, cancel, snap, base, fadeSec]() mutable {
         std::string err;
         try {
             AudioBlob b;
@@ -579,7 +876,7 @@ void App::startPlayback(const Track& t, int token) {
             {
                 std::lock_guard<std::mutex> lk(loadMu_);
                 if (token != loadToken_) return;  // пока качали, выбрали другую песню
-                ok = player.load(std::move(b.bytes), b.ext, seg, seg.startPos(), &lerr);
+                ok = player.load(std::move(b.bytes), b.ext, seg, seg.startPos(), &lerr, fadeSec);
             }
             if (!ok) err = lerr;
         } catch (const std::exception& e) {
@@ -627,7 +924,10 @@ void App::onEnded() {
 
 void App::next(bool automatic) {
     auto playable = [this](const std::string& id) { return playableNow(id); };
+    const bool sh = queue.shuffle;
+    queue.shuffle = false;  // порядок уже перемешан в самой очереди — его видно в «Что дальше»
     StepResult r = step(queue, 1, automatic, playable, [](int n) { return randInt(n); });
+    queue.shuffle = sh;
     switch (r.kind) {
         case StepResult::Play:
             if (const Track* t = getTrack(queue.ids[static_cast<std::size_t>(r.index)])) play(*t);
@@ -670,7 +970,78 @@ void App::setRate(double r) {
     rate = std::max(0.5, std::min(2.0, r));
     player.setRate(rate);
 }
-void App::toggleShuffle() { queue.shuffle = !queue.shuffle; }
+void App::toggleShuffle() {
+    queue.shuffle = !queue.shuffle;
+    if (queue.shuffle) {
+        queueOrder_ = queue.ids;
+        shuffleUpcoming(queue, [](int n) { return randInt(n); }, false);
+    } else {
+        restoreOrder(queue, queueOrder_);
+    }
+}
+
+void App::playNext(const Track& t) {
+    if (!cur) { playFrom({t.id}, t.id); if (!lib.has(t.id)) cache_[t.id] = t; play(t); return; }
+    if (!lib.has(t.id)) cache_[t.id] = t;
+    insertNext(queue, t.id);
+    toast("Будет следующей");
+}
+
+void App::addToQueue(const Track& t) {
+    if (!cur) { if (!lib.has(t.id)) cache_[t.id] = t; queue.set({t.id}, t.id); play(t); return; }
+    if (!lib.has(t.id)) cache_[t.id] = t;
+    appendQueue(queue, t.id);
+    toast("Добавлено в очередь");
+}
+
+void App::queueRemove(int i) { removeAt(queue, i); }
+void App::queueMove(int i, int delta) { moveUpcoming(queue, i, delta); }
+void App::queuePlay(int i) {
+    if (i < 0 || i >= static_cast<int>(queue.ids.size())) return;
+    if (i == queue.index) { togglePause(); return; }
+    queue.index = i;
+    if (const Track* t = getTrack(queue.ids[static_cast<std::size_t>(i)])) play(*t);
+}
+
+void App::applySound() {
+    const int preset = static_cast<int>(lib.getNum("eqPreset", 0));
+    EqGains g = eqPreset(preset);
+    if (preset == 4)
+        for (int i = 0; i < kEqBands; ++i) g[static_cast<std::size_t>(i)] = static_cast<float>(lib.getNum(("eq" + std::to_string(i)).c_str(), 0));
+    const bool norm = lib.getBool("normalize", true);
+    std::string key = norm ? "1" : "0";
+    for (float v : g) key += ":" + std::to_string(v);
+    if (key == soundKey_) return;
+    soundKey_ = key;
+    player.setEqualizer(g);
+    player.setNormalize(norm);
+}
+
+void App::maybeCrossfade() {
+    const double xf = lib.getBool("xfadeOn", false) ? lib.getNum("xfade", 4) : 0.0;
+    if (xf <= 0 || !cur || loading || previewing_ || sleepAtEnd || queue.loop == Loop::One || !player.playing() || player.ended()) return;
+    const double d = player.duration();
+    const double end = segment.hasLimit && !segment.preview ? std::min(segment.limE, d) : d;
+    const double left = (end - player.position()) / std::max(0.5, rate);
+    if (d < xf * 3 || left > xf || left < 0.3) return;
+    const int n = static_cast<int>(queue.ids.size());
+    int i = queue.index + 1;
+    if (i >= n && queue.loop == Loop::All) i = 0;
+    if (n < 2 || i < 0 || i >= n) return;
+    const Track* nx = getTrack(queue.ids[static_cast<std::size_t>(i)]);
+    // накладываем только если следующая уже под рукой, иначе переход обычный
+    if (!nx || !(offlineAvailable(*nx) || (prefetched_ && prefetched_->id == nx->baseId()))) return;
+    fadeNext_ = left;
+    next(true);
+    fadeNext_ = 0;
+}
+
+void App::saveRecapImage(const std::string& png) {
+    const std::string f = (P(dataDir) / ("Mixtape-" + localDay().substr(0, 7) + ".png")).u8string();
+    std::string err, where;
+    if (writeFileAtomic(f, png, &err) && platform.saveImage) where = platform.saveImage(f);
+    toast(where.empty() ? std::string("Не получилось сохранить картинку") : "Картинка сохранена: " + where, 6.0);
+}
 void App::cycleLoop() { queue.loop = mx::cycleLoop(queue.loop); }
 
 void App::media(Media m) {
@@ -684,13 +1055,15 @@ void App::media(Media m) {
 
 // Следующая песня качается заранее, чтобы переход был без паузы.
 void App::maybePrefetch() {
-    if (!cur || loading || !online || !player.playing() || !prefetching_.empty()) return;
+    if (!cur || loading || !online || !player.playing() || !prefetching_.empty() || queue.loop == Loop::One) return;
     double d = player.duration(), p = player.position();
-    if (d < 40 || d - p > 25 || queue.shuffle || queue.randomChain) return;
+    if (d < 40 || d - p > 40 || queue.randomChain) return;
     int i = queue.index + 1;
+    if (i >= static_cast<int>(queue.ids.size()) && queue.loop == Loop::All) i = 0;
     if (i < 0 || i >= static_cast<int>(queue.ids.size())) return;
     const Track* n = getTrack(queue.ids[static_cast<std::size_t>(i)]);
-    if (!n || n->source == "local" || n->source == "youtube" || offlineAvailable(*n)) return;
+    if (!n || n->source == "local" || offlineAvailable(*n)) return;
+    if (n->source == "youtube" && !lib.getBool("xfadeOn", false)) return;  // YouTube заранее берём только ради плавного перехода
     if (prefetched_ && prefetched_->id == n->baseId()) return;
     Track nt = *n;
     prefetching_ = nt.baseId();
@@ -858,13 +1231,67 @@ void App::toggleFavorite(const Track& t) {
     if (lib.has(t.id)) {
         if (!t.clip) {
             std::string id = t.id;
-            auto gone = lib.remove(id);
-            for (auto& g : gone) { std::error_code ec; if (const Track* x = getTrack(g)) fs::remove(P(offlinePath(*x, "")), ec); }
+            undoable([this, id] {
+                std::vector<Track> copies;  // копии берём до удаления: потом искать уже нечего
+                for (const auto& [k, x] : lib.tracks) if (k == id || x.parent == id) copies.push_back(x);
+                lib.remove(id);
+                for (const Track& x : copies) if (x.off && !x.clip) discard(offlinePath(x, ""));
+            });
         }
     } else {
         Track& a = lib.add(t);
         if (lib.getBool("autoOff", false) && a.canOffline()) saveOffline(a, true);
     }
+    touch();
+}
+
+void App::removeMany(const std::vector<Track>& tracks) {
+    undoable([&] {
+    for (const Track& t : tracks) {
+        if (view == ViewKind::Playlist) removeFromPlaylist(viewPlaylist, t.id);
+        else if (view == ViewKind::Offline) dropOffline(t);
+        else if (t.clip) lib.remove(t.id);
+        else if (lib.has(t.id)) toggleFavorite(t);
+    }
+    });
+    touch();
+}
+
+int App::countDuplicates() const { return static_cast<int>(findDuplicates(baseList()).size()); }
+
+void App::removeDuplicates() {
+    const auto pairs = findDuplicates(baseList());
+    undoable([&] {
+    for (const auto& [extra, keep] : pairs) {
+        if (view == ViewKind::Playlist) { removeFromPlaylist(viewPlaylist, extra); continue; }
+        // из «Моей музыки»: в плейлистах на место лишней копии встаёт оставшаяся
+        for (auto& p : lib.playlists) {
+            auto it = std::find(p.ids.begin(), p.ids.end(), extra);
+            if (it == p.ids.end()) continue;
+            if (std::find(p.ids.begin(), p.ids.end(), keep) == p.ids.end()) *it = keep;
+        }
+        if (const Track* t = lib.find(extra)) { const Track copy = *t; toggleFavorite(copy); }
+    }
+    });
+    touch();
+    toast("Убрано повторов: " + std::to_string(pairs.size()));
+}
+
+void App::renamePlaylist(const std::string& id, const std::string& name) {
+    if (Playlist* p = lib.playlist(id)) { p->name = name; touch(); }
+}
+
+void App::setPlaylistCover(const std::string& id, const std::string& imagePath) {
+    Playlist* p = lib.playlist(id);
+    std::string bytes, err;
+    if (!p || !readFile(imagePath, bytes) || bytes.empty() || bytes.size() > (20u << 20)) { toast("Не получилось прочитать картинку"); return; }
+    std::error_code ec;
+    fs::create_directories(P(dataDir) / "covers", ec);
+    // новое имя при каждой смене, чтобы не осталась старая картинка из памяти
+    const std::string out = (P(dataDir) / "covers" / (newId() + ".img")).u8string();
+    if (!writeFileAtomic(out, bytes, &err)) { toast("Не получилось прочитать картинку"); return; }
+    if (p->cover.compare(0, 5, "file:") == 0) fs::remove(P(p->cover.substr(5)), ec);
+    p->cover = "file:" + out;
     touch();
 }
 
@@ -888,7 +1315,7 @@ void App::addToPlaylist(const std::string& playlistId, const Track& t) {
 void App::removeFromPlaylist(const std::string& playlistId, const std::string& trackId) {
     Playlist* p = lib.playlist(playlistId);
     if (!p) return;
-    p->ids.erase(std::remove(p->ids.begin(), p->ids.end(), trackId), p->ids.end());
+    undoable([p, trackId] { p->ids.erase(std::remove(p->ids.begin(), p->ids.end(), trackId), p->ids.end()); });
     touch();
 }
 
@@ -958,17 +1385,21 @@ void App::saveOffline(const Track& t, bool quiet) {
 void App::dropOffline(const Track& t) {
     Track* lt = lib.find(t.baseId());
     if (!lt) return;
-    std::error_code ec;
-    fs::remove(P(offlinePath(*lt, "")), ec);
-    lt->off = false;
-    lt->offSize = 0;
+    const std::string id = lt->id;
+    undoable([this, id] {
+        Track* x = lib.find(id);
+        if (!x) return;
+        discard(offlinePath(*x, ""));
+        x->off = false;
+        x->offSize = 0;
+    });
     touch();
 }
 
 void App::dropAllOffline() {
     std::vector<Track> offs;
     for (const Track* t : lib.list([](const Track& x) { return x.off; })) offs.push_back(*t);
-    for (const Track& t : offs) dropOffline(t);
+    undoable([&] { for (const Track& t : offs) dropOffline(t); });
     toast(offs.empty() ? "Скачанных песен нет" : "Офлайн-копии удалены: " + std::to_string(offs.size()));
 }
 
@@ -1040,6 +1471,92 @@ void App::exportTrack(const Track& tIn) {
             exporting.erase(t.id);
             if (!err.empty()) toast("Не удалось сохранить «" + t.title + "»: " + err);
             else toast("Сохранено: " + finalPath);
+        });
+    });
+}
+
+// ---------- песни в выбранную папку или на диск ----------
+
+void App::saveToFolder(const std::vector<const Track*>& list) {
+    if (!platform.pickFolder || folderSave.running) return;
+    std::vector<std::pair<Track, std::string>> jobs;  // песня и файл, в котором уже есть её звук
+    for (const Track* t : list) {
+        if (t->clip) continue;
+        std::string src;
+        if (t->source == "local") src = audioFilePath(t->ref);
+        else if (offlineAvailable(*t)) src = offlinePath(*lib.find(t->baseId()), "");
+        jobs.emplace_back(*t, src);
+    }
+    if (jobs.empty()) { toast("Нет песен, которые можно сохранить"); return; }
+    platform.pickFolder([this, jobs](std::string dir) {
+        post([this, jobs, dir] { if (!dir.empty()) copyToFolder(jobs, dir); });
+    });
+}
+
+void App::cancelFolderSave() {
+    if (folderCancel_) folderCancel_->store(true);
+}
+
+void App::copyToFolder(std::vector<std::pair<Track, std::string>> jobs, const std::string& dir) {
+    if (folderSave.running) return;
+    folderSave = FolderSave{true, static_cast<int>(jobs.size()), 0, 0, 0, 0};
+    auto cancel = folderCancel_ = std::make_shared<std::atomic<bool>>(false);
+    toast("Сохраняю в папку: " + std::to_string(jobs.size()));
+    async([this, jobs, dir, cancel] {
+        // на телефоне папка — это не путь: список файлов и запись идут через систему
+        std::set<std::string> have;
+        if (platform.listFolder)
+            for (auto& n : platform.listFolder(dir)) have.insert(n);
+        const fs::path tmp = P(dataDir) / "export";
+        std::error_code ec;
+        if (platform.listFolder) fs::create_directories(tmp, ec);
+        int writeFails = 0;
+        for (const auto& [t, src] : jobs) {
+            if (cancel->load() || stop_ || writeFails >= 3) break;
+            const std::string base = safeFileName(t);
+            bool there = false;
+            for (const char* x : {"mp3", "m4a", "flac", "ogg", "wav", "aac", "opus", "webm", "wma"}) {
+                const std::string n = base + "." + x;
+                if (platform.listFolder ? have.count(n) != 0 : fs::exists(P(dir) / P(n), ec)) { there = true; break; }
+            }
+            bool ok = false;
+            if (!there) {
+                try {
+                    std::string bytes, err;
+                    if (!src.empty()) {
+                        if (!readFile(src, bytes)) throw std::runtime_error("файл песни не найден");
+                    } else {
+                        bytes = net_->fetchAudio(t, {}, cancel.get()).bytes;
+                    }
+                    if (bytes.size() < 20000) throw std::runtime_error("получен пустой файл");
+                    const std::string name = base + "." + sniffExt(bytes, "");
+                    if (platform.listFolder) {
+                        const std::string f = (tmp / P(name)).u8string();
+                        ok = writeFileAtomic(f, bytes, &err) && platform.publishFile && !platform.publishFile(f, "dir:" + dir).empty();
+                        if (ok) have.insert(name);
+                    } else {
+                        ok = writeFileAtomic((P(dir) / P(name)).u8string(), bytes, &err);
+                    }
+                    writeFails = ok ? 0 : writeFails + 1;  // диск полон или вынут — не мучаем все остальные песни
+                } catch (const std::exception&) {
+                }
+            }
+            post([this, ok, there] {
+                ++folderSave.done;
+                if (there) ++folderSave.skipped;
+                else if (ok) ++folderSave.saved;
+                else ++folderSave.failed;
+            });
+        }
+        const bool broken = writeFails >= 3;
+        post([this, broken, cancel] {
+            folderSave.running = false;
+            if (broken) { toast("Не получается записать в эту папку. Проверьте диск и свободное место", 7.0); return; }
+            std::string msg = (cancel->load() ? "Остановлено. " : "Готово. ");
+            msg += "Сохранено в папку: " + std::to_string(folderSave.saved);
+            if (folderSave.skipped) msg += ", уже были там: " + std::to_string(folderSave.skipped);
+            if (folderSave.failed) msg += ", не получилось: " + std::to_string(folderSave.failed);
+            toast(msg, 7.0);
         });
     });
 }
@@ -1247,7 +1764,12 @@ void App::startImportLink(const std::string& linkIn) {
                 throw std::runtime_error("Не получилось распознать ссылку. Нужна ссылка на плейлист Spotify, YouTube или SoundCloud");
             }
             if (info.items.empty()) throw std::runtime_error("В плейлисте не нашлось песен (возможно, он закрыт)");
-            post([this, info] { importRun(info.name, info.items); });
+            const bool spCut = sl.ok() && sl.kind == "playlist" && info.items.size() >= 100;
+            post([this, info, spCut] {
+                importRun(info.name, info.items);
+                if (spCut) toast("Spotify отдаёт по ссылке только первые 100 песен. Остальные перенесите на вкладке «Списком».", 15.0);
+                else if (info.partial) toast("Прочитана только часть плейлиста, песен: " + std::to_string(info.items.size()), 10.0);
+            });
         } catch (const std::exception& e) {
             std::string m = e.what();
             post([this, m] { imp = ImportState(); imp.done = true; imp.message = m; });
@@ -1396,6 +1918,7 @@ void App::loadBackupJson(const Json& j) {
     auto ms = lib.mergeBackup(j, false);
     if (!ms.ok) { toast("Это не резервная копия Mixtape"); return; }
     touch();
+    if (ms.playlists == 1) openView(ViewKind::Playlist, lib.playlists.back().id);
     toast("Добавлено: песен " + std::to_string(ms.tracks) + ", плейлистов " + std::to_string(ms.playlists) + ", текстов " + std::to_string(ms.lyrics));
 }
 
@@ -1418,13 +1941,15 @@ void App::saveBackup() {
 }
 
 void App::loadBackup() {
-    if (!platform.pickOpenPath) return;
-    std::string path = platform.pickOpenPath();
-    if (path.empty()) return;
-    std::string text, err;
-    Json j;
-    if (!readFile(path, text) || !Json::tryParse(text, j, &err)) { toast("Не удалось прочитать файл копии"); return; }
-    loadBackupJson(j);
+    auto open = [this](const std::string& path) {
+        if (path.empty()) return;
+        std::string text, err;
+        Json j;
+        if (!readFile(path, text) || !Json::tryParse(text, j, &err)) { toast("Не удалось прочитать файл копии"); return; }
+        loadBackupJson(j);
+    };
+    if (platform.pickAsync) { platform.pickAsync("backup", [open](std::vector<std::string> p) { if (!p.empty()) open(p[0]); }); return; }
+    if (platform.pickOpenPath) open(platform.pickOpenPath());
 }
 
 void App::tetoEgg(bool& firstTime) {

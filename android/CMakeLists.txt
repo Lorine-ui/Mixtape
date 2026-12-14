@@ -62,7 +62,7 @@ if(MX_BUILD_APP AND WIN32)
         app/main_win32.cpp app/app.cpp app/cloud.cpp app/social.cpp
         app/audio/player.cpp app/audio/mf_decode.cpp app/net/http_winhttp.cpp
         app/ui/ui.cpp app/ui/views.cpp app/ui/fullplayer.cpp app/ui/modals.cpp
-        app/ui/draw.cpp app/ui/fontset.cpp app/ui/frames.cpp app/ui/textures.cpp app/ui/i18n.cpp app/ui/mobile.cpp
+        app/ui/draw.cpp app/ui/fontset.cpp app/ui/frames.cpp app/ui/textures.cpp app/ui/features.cpp app/ui/lists.cpp app/ui/i18n.cpp app/ui/mobile.cpp
         resources/mixtape.rc)
     target_include_directories(Mixtape PRIVATE app app/ui app/audio app/net ${miniaudio_SOURCE_DIR} ${stb_SOURCE_DIR})
     target_compile_definitions(Mixtape PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

@@ -19,7 +19,14 @@ namespace {
 constexpr float kSide = 236.f;      // ширина боковой панели
 constexpr float kMiniH = 84.f;
 const ThemeDef kThemes[] = {
-    {"dynamic", "По песне", 268, 0.92f, 9, 8, 14},   {"violet", "Фиолетовая", 268, 0.95f, 9, 8, 14},
+    {"dynamic", "По песне", 268, 0.92f, 9, 8, 14},
+    // «стеклянные» темы: светлые панели, чёрные кнопки-пилюли, блестящие капли на фоне
+    {"glass", "Белое стекло", 0, 0.0f, 229, 230, 233, 5, true, 0.07f},
+    {"silver", "Серебро", 225, 0.06f, 201, 204, 211, 5, true, 0.10f},
+    {"cream", "Крем", 24, 0.42f, 236, 228, 216, 5, true, 0.19f},
+    {"ice", "Голубой лёд", 222, 0.62f, 219, 230, 243, 5, true, 0.27f},
+    {"noir", "Чёрный глянец", 0, 0.0f, 11, 11, 13, 5, false, 0.94f},
+    {"violet", "Фиолетовая", 268, 0.95f, 9, 8, 14},
     {"ocean", "Океан", 200, 0.90f, 6, 10, 16},       {"sunset", "Закат", 18, 0.95f, 14, 8, 8},
     {"forest", "Лес", 140, 0.60f, 7, 11, 9},         {"rose", "Роза", 335, 0.90f, 14, 7, 11},
     {"gold", "Золото", 42, 0.90f, 12, 10, 6},        {"mono", "Монохром", 0, 0.0f, 8, 8, 8},
@@ -298,18 +305,23 @@ bool Ui::pill(const char* id, ImDrawList* dl, ImVec2 p, ImVec2 s, const std::str
     float r = hs.y;
     ImU32 tc;
     if (primary) {
-        ImU32 base = mix(pal_.acc, u32(hsl(pal_.hue, pal_.sat, 0.80f)), 0.55f * f.k);
+        ImU32 base = mix(pal_.acc, lightTheme() ? snow(1.f) : u32(hsl(pal_.hue, pal_.sat, 0.80f)), (lightTheme() ? 0.22f : 0.55f) * f.k);
         glowRect(dl, a, b, r, 10.f + 6.f * f.k, pal_.acc, 0.10f + 0.22f * f.k * (1.f - f.press), 3.f);
         dl->AddRectFilled(a, b, base, r);
         // блик сверху: кнопка выглядит объёмной, а не плоской
-        dl->AddRectFilled(a, ImVec2(b.x, c.y), white(0.10f + 0.05f * f.k), r, ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(a, ImVec2(b.x, c.y), snow(0.10f + 0.05f * f.k), r, ImDrawFlags_RoundCornersTop);
         dl->AddRectFilled(ImVec2(a.x, c.y), b, IM_COL32(0, 0, 0, static_cast<int>(18 + 20 * f.press)), r, ImDrawFlags_RoundCornersBottom);
-        tc = IM_COL32(14, 10, 20, 255);
+        tc = onAcc();
     } else {
         ImU32 fillOff = white(0.065f + 0.055f * f.k + 0.04f * f.press);
         ImU32 fillOn = alpha(pal_.acc, 0.16f + 0.08f * f.k + 0.05f * f.press);
         ImU32 lineOff = white(0.11f + 0.14f * f.k), lineOn = alpha(pal_.acc, 0.75f + 0.25f * f.k);
         if (on > 0.01f) glowRect(dl, a, b, r, 8.f, pal_.acc, 0.10f * on, 1.f);
+        if (lightTheme()) {  // на светлой теме обычная кнопка — белая пилюля
+            softShadow(dl, a, b, r, 8.f, 0.08f);
+            dl->AddRectFilled(a, b, snow(0.75f + 0.25f * f.k), r);
+            fillOff = white(0.0f + 0.05f * f.press);
+        }
         dl->AddRectFilled(a, b, mix(fillOff, fillOn, on), r);
         dl->AddRectFilled(a, ImVec2(b.x, c.y), white(0.025f + 0.02f * f.k), r, ImDrawFlags_RoundCornersTop);
         dl->AddRect(a, b, mix(lineOff, lineOn, on), r, ImDrawFlags_None, 1.2f);
@@ -342,8 +354,12 @@ bool Ui::card(const char* id, ImDrawList* dl, ImVec2 p, ImVec2 s, Icon ic, const
     float in = 2.f * f.press;   // нажатие: карточка чуть «уходит» внутрь
     ImVec2 a = p - ImVec2(0, lift) + ImVec2(in, in), b = p + s - ImVec2(0, lift) - ImVec2(in, in);
     if (k > 0.01f) softShadow(dl, a, b, r, 16.f, 0.4f * k);
+    if (lightTheme()) {
+        softShadow(dl, a, b, r, 14.f, 0.10f);
+        dl->AddRectFilled(a, b, snow(0.88f), r);
+    }
     if (primary) glowRect(dl, a, b, r, 14.f, pal_.acc, 0.08f + 0.12f * k, 4.f);
-    dl->AddRectFilled(a, b, primary ? alpha(pal_.acc, 0.16f + 0.08f * k) : white(0.045f + 0.04f * k), r);
+    dl->AddRectFilled(a, b, primary ? alpha(pal_.acc, (lightTheme() ? 0.07f : 0.16f) + 0.08f * k) : white((lightTheme() ? 0.0f : 0.045f) + 0.04f * k), r);
     dl->AddRectFilled(a, ImVec2(b.x, (a.y + b.y) / 2), white(0.02f + 0.015f * k), r, ImDrawFlags_RoundCornersTop);
     dl->AddRect(a, b, primary ? alpha(pal_.acc, 0.45f + 0.3f * k) : white(0.08f + 0.1f * k), r, ImDrawFlags_None, 1.f);
     if (f.pulse >= 0.f) {
@@ -354,7 +370,7 @@ bool Ui::card(const char* id, ImDrawList* dl, ImVec2 p, ImVec2 s, Icon ic, const
     float cr = 21.f * (1.f + 0.06f * k);
     if (k > 0.01f) glow(dl, c, cr * 1.9f, pal_.acc, 0.25f * k, 8);
     dl->AddCircleFilled(c, cr, primary ? mix(pal_.acc, white(1.f), 0.12f * k) : alpha(pal_.acc, 0.18f + 0.12f * k), 32);
-    icon(dl, ic, c, 20.f, primary ? IM_COL32(14, 10, 20, 255) : pal_.acc);
+    icon(dl, ic, c, 20.f, primary ? onAcc() : pal_.acc);
     float tx = c.x + 34, tw = b.x - tx - 14;
     twoLines(dl, tx, c.y, tw, title, 16.f, white(0.97f), sub, 13.f, white(0.55f + 0.2f * k));
     return h.clicked;
@@ -406,7 +422,7 @@ int Ui::segmented(const char* id, ImDrawList* dl, ImVec2 p, float h, const std::
         ImVec2 a(p.x + sl.x, p.y + 2), b(p.x + sl.x + sl.y, p.y + h - 2);
         glowRect(dl, a, b, radius((h - 4) / 2), 6.f, pal_.acc, 0.18f, 1.f);
         dl->AddRectFilled(a, b, pal_.acc, radius((h - 4) / 2));
-        dl->AddRectFilled(a, ImVec2(b.x, (a.y + b.y) / 2), white(0.10f), radius((h - 4) / 2), ImDrawFlags_RoundCornersTop);
+        dl->AddRectFilled(a, ImVec2(b.x, (a.y + b.y) / 2), snow(0.10f), radius((h - 4) / 2), ImDrawFlags_RoundCornersTop);
     }
     x = p.x + 2;
     for (int i = 0; i < static_cast<int>(opts.size()); ++i) {
@@ -416,7 +432,7 @@ int Ui::segmented(const char* id, ImDrawList* dl, ImVec2 p, float h, const std::
         float cover = clamp01(1.f - std::fabs((p.x + sl.x + sl.y / 2) - (x + ow / 2)) / std::max(1.f, ow * 0.6f));
         ImVec2 ts = measure(F_.bold, fs, o);
         drawText(dl, F_.bold, fs, ImVec2(x + (ow - ts.x) / 2, p.y + (h - ts.y) / 2),
-                 mix(white(0.72f + 0.28f * ks[static_cast<std::size_t>(i)]), IM_COL32(14, 10, 20, 255), cover), o);
+                 mix(white(0.72f + 0.28f * ks[static_cast<std::size_t>(i)]), onAcc(), cover), o);
         x += ow;
     }
     ImGui::PopID();
@@ -439,7 +455,7 @@ bool Ui::toggleSwitch(const char* id, ImDrawList* dl, ImVec2 p, bool value) {
     ImVec2 ka(kx, p.y + 3), kb(kx + kw, p.y + 21);
     if (hk > 0.01f) dl->AddRectFilled(ka - ImVec2(5, 5), kb + ImVec2(5, 5), white(0.07f * hk), 14.f);
     dl->AddRectFilled(ka + ImVec2(0, 1.5f), kb + ImVec2(0, 1.5f), IM_COL32(0, 0, 0, 70), 9.f);
-    dl->AddRectFilled(ka, kb, mix(white(0.88f), white(1.f), k), 9.f);
+    dl->AddRectFilled(ka, kb, mix(snow(0.92f), snow(1.f), k), 9.f);
     return h.clicked;
 }
 
@@ -470,7 +486,7 @@ bool Ui::textField(const char* id, ImVec2 p, float w, std::string& value, const 
     ImGui::SetCursorScreenPos(ImVec2(p.x + 16, p.y + (multiline ? 10.f : 10.f)));
     ImGui::SetNextItemWidth(w - 32);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.95f, 1.f, 1.f));
+    ImGui::PushStyleColor(ImGuiCol_Text, white(0.96f));
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImGui::ColorConvertU32ToFloat4(alpha(pal_.acc, 0.4f)));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.f);
@@ -516,6 +532,11 @@ ImVec4 Ui::themeBg(const ThemeDef& th) const {
         h = themeHue(th);
         if (s < 0.08f) s = 0.08f;
     }
+    if (th.light) {
+        static const float kLight[] = {0.94f, 1.f, 1.03f};
+        float m = kLight[std::clamp(static_cast<int>(app_.lib.getNum("bgLevel", 1)), 0, 2)];
+        return ImVec4(std::min(1.f, r * m), std::min(1.f, g * m), std::min(1.f, b * m), 1.f);
+    }
     static const float kLv[] = {0.6f, 1.f, 1.55f};
     int lv = std::clamp(static_cast<int>(app_.lib.getNum("bgLevel", 1)), 0, 2);
     l = std::min(0.42f, l * kLv[lv]);
@@ -532,12 +553,28 @@ void Ui::updatePalette() {
     float k = 1.f - std::exp(-3.5f * dt_);
     pal_.hue += hueDist(pal_.hue, target) * k;
     pal_.sat += (th.sat - pal_.sat) * k;
-    pal_.acc = u32(hsl(pal_.hue, pal_.sat, 0.72f));
-    pal_.acc2 = u32(hsl(pal_.hue + 55.f, pal_.sat * 0.9f, 0.68f));
-    pal_.accV = hsl(pal_.hue, pal_.sat, 0.72f);
-    pal_.acc2V = hsl(pal_.hue + 55.f, pal_.sat * 0.9f, 0.68f);
+    const float accTarget = th.accL >= 0.f ? th.accL : 0.72f;
+    pal_.lum += (accTarget - pal_.lum) * k;
+    setTone(th.light, accTarget > 0.5f);
+    ImGui::GetStyle().Colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(white(0.96f));
+    // у одноцветных тем второй цвет — тот же, только светлее или темнее (без радуги)
+    const bool mono = th.accL >= 0.f;
+    const float h2 = pal_.hue + (mono ? 0.f : 55.f), l2 = mono ? (pal_.lum > 0.5f ? pal_.lum - 0.3f : pal_.lum + 0.45f) : 0.68f;
+    pal_.accV = hsl(pal_.hue, pal_.sat, pal_.lum);
+    pal_.acc2V = hsl(h2, pal_.sat * 0.9f, l2);
+    pal_.acc = u32(pal_.accV);
+    pal_.acc2 = u32(pal_.acc2V);
     pal_.bgV = themeBg(th);
     pal_.bg = u32(pal_.bgV);
+    // прозрачный фон: по умолчанию у «стеклянных» тем, в настройках можно включить любой
+    const bool glass = app_.platform.setGlass && setting("glass", th.accL >= 0.f);
+    glassA_ = std::clamp(static_cast<float>(app_.lib.getNum("glassAlpha", 0.4)), 0.05f, 0.9f);
+    if (app_.platform.setGlass && (!glassSet_ || glass != glass_)) {
+        glass_ = glass;
+        glassSet_ = true;
+        app_.platform.setGlass(glass);
+        titleBg_ = 0;  // заголовок окна перекрасить заново
+    }
     // заголовок окна Windows — в цвет фона темы (меняем только при смене темы)
     if (pal_.bg != titleBg_ && app_.platform.setTitleBarColor) {
         titleBg_ = pal_.bg;
@@ -666,19 +703,31 @@ void Ui::frame(float dt, ImVec2 display) {
 
     // фон: цвет темы и мягкие цветные пятна (отключаются в «спокойном» режиме)
     ImDrawList* bg = ImGui::GetBackgroundDrawList();
-    bg->AddRectFilled(ImVec2(0, 0), W_, pal_.bg);
+    bg->AddRectFilled(ImVec2(0, 0), W_, glass_ ? alpha(pal_.bg, glassA_) : pal_.bg);
+    const int decoFrom = bg->VtxBuffer.Size;
     if (drawCustomBg(bg)) {
+        if (lightTheme()) bg->AddRectFilled(ImVec2(0, 0), W_, snow(0.62f));
         // свой фон: узор и пятна темы поверх него не рисуем
     } else if (theme().deco && setting("pattern", true)) drawDeco(bg, W_, calm() ? 0.f : time_, pal_, theme().deco);
-    else if (setting("blobs", true) && !setting("calm", false)) drawBlobs(bg, W_, time_, pal_, 0.30f);
-    else if (setting("blobs", true)) drawBlobs(bg, W_, 0.f, pal_, 0.22f);
+    else if (setting("blobs", true) && !setting("calm", false)) drawBlobs(bg, W_, time_, pal_, lightTheme() ? 0.10f : 0.30f);
+    else if (setting("blobs", true)) drawBlobs(bg, W_, 0.f, pal_, lightTheme() ? 0.07f : 0.22f);
+    if (glass_ && !customBg_)  // узор на стекле тоже полупрозрачный
+        for (int i = decoFrom; i < bg->VtxBuffer.Size; ++i) bg->VtxBuffer[i].col = alpha(bg->VtxBuffer[i].col, 0.5f);
     // затемнение фона из настроек: накрывает фон с узором, интерфейс остаётся ярким
     float dim = std::clamp(static_cast<float>(app_.lib.getNum("bgDim", 0)), 0.f, 0.85f);
     if (dim > 0.005f) bg->AddRectFilled(ImVec2(0, 0), W_, IM_COL32(0, 0, 0, static_cast<int>(255 * dim)));
 
+    if (miniWin_) {  // маленькое окно: только то, что играет
+        drawMiniWindow();
+        drawToast();
+        return;
+    }
     shortcuts();
-    drawRoot();
-    if (miniA_.v > 0.01f && fullA_.v < 0.995f) drawMini();
+    const bool behindFull = glass_ && fullA_.v > 0.35f;  // под прозрачным проигрывателем список не рисуем — он бы просвечивал
+    if (!behindFull) drawRoot();
+    if (miniA_.v > 0.01f && fullA_.v < 0.995f && !behindFull) drawMini();
+    if (!behindFull) drawSelectionBar();
+    if (!behindFull) drawUndoBar();
     if (fullA_.v > 0.002f) drawFull();
     if (!app_.lib.getBool("welcomed", true) && modal_ == Modal::None && modalA_.v < 0.01f) {
         welcomeStep_ = 0;
@@ -695,7 +744,7 @@ void Ui::frame(float dt, ImVec2 display) {
         ImVec2 m = ImGui::GetIO().MousePos;
         ImVec2 ts = measure(F_.regular, 13.f, tip_);
         ImVec2 p(std::min(m.x + 14.f, W_.x - ts.x - 24.f), m.y + 22.f);
-        fg->AddRectFilled(p, p + ts + ImVec2(16, 10), IM_COL32(24, 22, 34, 240), 8.f);
+        fg->AddRectFilled(p, p + ts + ImVec2(16, 10), surface(IM_COL32(24, 22, 34, 240)), 8.f);
         fg->AddRect(p, p + ts + ImVec2(16, 10), white(0.12f), 8.f);
         drawText(fg, F_.regular, 13.f, p + ImVec2(8, 5), white(0.92f), tip_);
     }
@@ -760,7 +809,7 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     // когда начинает играть музыка. Укорачиваем её, только если плеер растянут на всю ширину (узкое окно).
     const bool miniUnder = W_.x < 900.f && miniA_.v > 0.02f;
     ImVec2 a(pos.x + 10, pos.y + 10), b(pos.x + size.x - 2, pos.y + size.y - 10 - (miniUnder ? (kMiniH + 12) * miniA_.v : 0));
-    dl->AddRectFilled(a, b, IM_COL32(10, 9, 16, static_cast<int>(255 * panelA_)), radius(22.f));
+    dl->AddRectFilled(a, b, surface(IM_COL32(10, 9, 16, static_cast<int>(255 * panelA_))), radius(22.f));
     dl->AddRect(a, b, white(0.06f), radius(22.f));
 
     // логотип: 7 быстрых нажатий открывают сюрприз
@@ -768,10 +817,11 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     Hit lh = hit("##logo", lp, ImVec2(44, 44));
     float lk = hv(lh.id, lh.hovered);
     dl->AddRectFilled(lp, lp + ImVec2(44, 44), pal_.acc, 13.f);
-    dl->AddRectFilled(lp + ImVec2(6, 11), lp + ImVec2(38, 33), IM_COL32(18, 16, 28, 255), 5.f);
-    dl->AddRectFilled(lp + ImVec2(9, 14), lp + ImVec2(35, 25), white(0.95f), 4.f);
-    dl->AddCircleFilled(lp + ImVec2(16, 19.5f), 3.6f, IM_COL32(18, 16, 28, 255), 14);
-    dl->AddCircleFilled(lp + ImVec2(28, 19.5f), 3.6f, IM_COL32(18, 16, 28, 255), 14);
+    const ImU32 body = lightTheme() ? snow(1.f) : IM_COL32(18, 16, 28, 255);
+    dl->AddRectFilled(lp + ImVec2(6, 11), lp + ImVec2(38, 33), body, 5.f);
+    dl->AddRectFilled(lp + ImVec2(9, 14), lp + ImVec2(35, 25), lightTheme() ? pal_.acc : snow(0.95f), 4.f);
+    dl->AddCircleFilled(lp + ImVec2(16, 19.5f), 3.6f, body, 14);
+    dl->AddCircleFilled(lp + ImVec2(28, 19.5f), 3.6f, body, 14);
     if (lk > 0.01f) {
         glowRect(dl, lp, lp + ImVec2(44, 44), 13.f, 8.f, pal_.acc, 0.25f * lk, 2.f);
         dl->AddRect(lp - ImVec2(2, 2), lp + ImVec2(46, 46), white(0.25f * lk), 15.f, ImDrawFlags_None, 1.5f);
@@ -800,15 +850,22 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     ImDrawList* const outer = dl;
     dl = ImGui::GetWindowDrawList();
     y = ImGui::GetCursorScreenPos().y;
+    // в невысоком окне пункты становятся плотнее, чтобы под ними оставалось место хотя бы трём плейлистам
+    const float step = std::clamp((bottom - y - 200.f) / 11.f, 32.f, 44.f);
+    float nh = step - 3.f, gap = 3.f;
     auto nav = [&](const char* id, Icon ic, const char* label, bool active) {
-        Hit h = hit(id, ImVec2(x, y), ImVec2(w, 40));
-        ItemFx it = listItem(dl, h, ImVec2(x, y), ImVec2(x + w, y + 40), active, radius(12.f));
+        Hit h = hit(id, ImVec2(x, y), ImVec2(w, nh));
+        ItemFx it = listItem(dl, h, ImVec2(x, y), ImVec2(x + w, y + nh), active, radius(12.f));
         ImU32 c = mix(white(0.65f + 0.35f * it.k), pal_.acc, it.on);
+        if (theme().accL >= 0.f && it.on > 0.01f) {  // «стеклянные» темы: выбранный пункт — сплошная пилюля
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + nh), alpha(pal_.acc, it.on), nh / 2);
+            c = mix(white(0.65f), onAcc(), it.on);
+        }
         float nx = calm() ? 0.f : 3.f * it.k * (1.f - it.on);   // при наведении пункт чуть сдвигается вправо
-        icon(dl, ic, ImVec2(x + 24 + nx, y + 20), 22.f * (1.f + 0.06f * it.k), c);
-        drawText(dl, F_.bold, 15.f, ImVec2(x + 46 + nx, y + 20 - measure(F_.bold, 15.f, "Ag").y / 2), mix(c, white(1.f), it.on),
+        icon(dl, ic, ImVec2(x + 24 + nx, y + nh / 2), std::min(22.f, nh * 0.6f) * (1.f + 0.06f * it.k), c);
+        drawText(dl, F_.bold, 15.f, ImVec2(x + 46 + nx, y + nh / 2 - measure(F_.bold, 15.f, "Ag").y / 2), theme().accL >= 0.f ? c : mix(c, white(1.f), it.on),
                  ellipsize(F_.bold, 15.f, label, w - 52.f - nx));  // длинные переводы — с многоточием
-        y += 44;
+        y += nh + gap;
         return h.clicked;
     };
     if (nav("##nHome", Icon::Home, "Главная", app_.view == ViewKind::Home)) app_.openView(ViewKind::Home);
@@ -817,7 +874,9 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     if (nav("##nOff", Icon::Download, "Офлайн", app_.view == ViewKind::Offline)) app_.openView(ViewKind::Offline);
     if (nav("##nRec", Icon::Sparkle, "Для вас", app_.view == ViewKind::ForYou)) app_.openView(ViewKind::ForYou);
     if (nav("##nStat", Icon::Chart, "Статистика", app_.view == ViewKind::Stats)) app_.openView(ViewKind::Stats);
+    if (nav("##nHist", Icon::Loop, "Недавно слушали", app_.view == ViewKind::History)) app_.openView(ViewKind::History);
     if (nav("##nRnd", Icon::Dice, "Случайная песня", false)) app_.randomSong();
+    if (nav("##nQueue", Icon::Queue, "Очередь", false)) openModal(Modal::Queue);
     if (nav("##nImp", Icon::Import, "Перенести плейлист", false)) { importLink_.clear(); openModal(Modal::Import); }
     if (nav("##nFiles", Icon::Files, "Добавить файлы", false)) app_.addFiles();
 
@@ -825,7 +884,7 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     dl->AddLine(ImVec2(x + 6, y), ImVec2(x + w - 6, y), white(0.08f), 1.f);
     y += 12;
     drawText(dl, F_.bold, 12.f, ImVec2(x + 8, y + 7), white(0.45f), "ПЛЕЙЛИСТЫ");
-    if (iconButton("##newPl", dl, ImVec2(x + w - 20, y + 15), 30.f, Icon::Plus, false, "Новый плейлист")) { newPlName_.clear(); openModal(Modal::NewPlaylist); }
+    if (iconButton("##newPl", dl, ImVec2(x + w - 20, y + 15), 30.f, Icon::Plus, false, "Новый плейлист")) { newPlName_.clear(); pickMany_.clear(); openModal(Modal::NewPlaylist); }
     y += 36;
 
     ImDrawList* cd = dl;
@@ -837,7 +896,7 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
         Hit h = hit("##pl", ImVec2(x - 4, cy), ImVec2(w, 40));
         ItemFx it = listItem(cd, h, ImVec2(x - 4, cy), ImVec2(x - 4 + w, cy + 40), active, radius(12.f), false);
         cd->AddRectFilled(ImVec2(x + 4, cy + 6), ImVec2(x + 32, cy + 34), u32(hsl(hueOf(p.name), 0.5f, 0.3f + 0.08f * it.k)), 8.f);
-        icon(cd, it.k > 0.5f ? Icon::Play : Icon::Note, ImVec2(x + 18, cy + 20), 16.f, white(0.8f + 0.2f * it.k));
+        icon(cd, it.k > 0.5f ? Icon::Play : Icon::Note, ImVec2(x + 18, cy + 20), 16.f, snow(0.8f + 0.2f * it.k));
         twoLines(cd, x + 42, cy + 20, w - 54, p.name, 14.5f, active ? white(1.f) : white(0.85f), songsCount(p.ids.size()), 12.f, white(0.45f));
         if (h.clicked) app_.openView(ViewKind::Playlist, p.id);
         cy += 44;
@@ -855,6 +914,7 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     // «Настройки» — внизу панели, вне прокручиваемой области (иначе клики забирала бы она)
     y = bottom + 8;
     dl->AddLine(ImVec2(x + 6, bottom + 2), ImVec2(x + w - 6, bottom + 2), white(0.06f), 1.f);
+    nh = 40.f;
     if (nav("##nSet", Icon::Gear, "Настройки", false)) { settingsTab_ = 0; openModal(Modal::Settings); }
 }
 
@@ -927,14 +987,14 @@ void Ui::drawTopBar(ImVec2 p, float w) {
     float sw = std::min(w, 520.f);
     // поле поиска
     bool searchActive = ImGui::GetActiveID() == ImGui::GetID("##search");
-    dl->AddRectFilled(p, p + ImVec2(sw, 44), IM_COL32(20, 18, 30, static_cast<int>(150 + 100 * panelA_)), radius(22.f));
+    dl->AddRectFilled(p, p + ImVec2(sw, 44), surface(IM_COL32(20, 18, 30, static_cast<int>(150 + 100 * panelA_))), radius(22.f));
     dl->AddRect(p, p + ImVec2(sw, 44), searchActive ? alpha(pal_.acc, 0.8f) : white(0.10f), radius(22.f), ImDrawFlags_None, searchActive ? 1.5f : 1.f);
     icon(dl, Icon::Search, p + ImVec2(24, 22), 20.f, white(0.6f));
     ImGui::SetCursorScreenPos(p + ImVec2(46, 12));
     ImGui::SetNextItemWidth(sw - 100);
     if (focusSearch_) { ImGui::SetKeyboardFocusHere(); focusSearch_ = false; }
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.97f, 0.96f, 1.f, 1.f));
+    ImGui::PushStyleColor(ImGuiCol_Text, white(0.97f));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.f);
     bool enter = ImGui::InputTextWithHint("##search", tr("Название песни, исполнитель или ссылка").c_str(), &searchBuf_, ImGuiInputTextFlags_EnterReturnsTrue);
@@ -974,6 +1034,9 @@ void Ui::drawTopBar(ImVec2 p, float w) {
     if (iconButton("##fullscreen", dl, ImVec2(p.x + w - 20, p.y + 22), 40.f, fs ? Icon::Shrink : Icon::Expand, false,
                    fs ? "Выйти из полноэкранного режима (F11)" : "На весь экран (F11)"))
         toggleFullscreen();
+    if (app_.platform.setMiniWindow && p.x + w - 160 > p.x + sw &&
+        iconButton("##miniWinBtn", dl, ImVec2(p.x + w - 120, p.y + 22), 36.f, Icon::Shrink, false, "Мини-окно поверх всех окон"))
+        setMiniWindow(true);
     float rx = p.x + sw + 14;
     if (!app_.online) {
         ImVec2 ts = measure(F_.bold, 13.f, "Нет интернета");
@@ -1004,7 +1067,7 @@ void Ui::drawMini() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p(x, y);
     softShadow(dl, p, p + ImVec2(w, h), radius(26.f), 18.f, 0.55f);
-    dl->AddRectFilled(p, p + ImVec2(w, h), IM_COL32(16, 14, 24, static_cast<int>(170 + 80 * panelA_)), radius(26.f));
+    dl->AddRectFilled(p, p + ImVec2(w, h), surface(IM_COL32(16, 14, 24, static_cast<int>(170 + 80 * panelA_))), radius(26.f));
     dl->AddRectFilled(p, p + ImVec2(w, h), alpha(pal_.acc, 0.06f), radius(26.f));
     dl->AddRect(p, p + ImVec2(w, h), white(0.10f), radius(26.f));
 
@@ -1086,7 +1149,7 @@ void Ui::drawToast() {
     float sbw = W_.x < 900.f ? 0.f : kSide;
     float bottomGap = (miniA_.v > 0.02f && fullA_.v < 0.5f) ? kMiniH + 28.f : 24.f;
     ImVec2 p(sbw + (W_.x - sbw - sz.x) / 2, W_.y - bottomGap - sz.y - (1.f - in) * -16.f);
-    fg->AddRectFilled(p, p + sz, IM_COL32(30, 27, 44, static_cast<int>(245 * a)), 16.f);
+    fg->AddRectFilled(p, p + sz, surface(IM_COL32(30, 27, 44, static_cast<int>(245 * a))), 16.f);
     fg->AddRect(p, p + sz, alpha(pal_.acc, 0.5f * a), 16.f);
     drawText(fg, F_.bold, 14.f, p + ImVec2(20, 13), white(0.95f * a), app_.toastText, maxW - 40);
 }

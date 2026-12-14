@@ -15,7 +15,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:hasCode="true"
         android:allowBackup="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Mixtape">
 
         <activity
             android:name=".MainActivity"
@@ -28,11 +28,34 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- «Поделиться → Mixtape»: ссылка из YouTube, Spotify, SoundCloud -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <service
             android:name=".PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <activity
+            android:name=".WidgetActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <receiver
+            android:name=".MixtapeWidget"
+            android:label="Mixtape"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
+        </receiver>
     </application>
 </manifest>

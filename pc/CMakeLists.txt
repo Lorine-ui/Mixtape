@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Mixtape VERSION 1.2.0 LANGUAGES CXX)
+project(Mixtape VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,7 +68,7 @@ if(MX_BUILD_APP AND WIN32)
         app/main_win32.cpp app/app.cpp app/cloud.cpp app/social.cpp
         app/audio/player.cpp app/audio/mf_decode.cpp app/net/http_winhttp.cpp app/discord_win32.cpp
         app/ui/ui.cpp app/ui/views.cpp app/ui/fullplayer.cpp app/ui/modals.cpp
-        app/ui/draw.cpp app/ui/textures.cpp app/ui/i18n.cpp app/ui/fontset.cpp app/ui/frames.cpp
+        app/ui/draw.cpp app/ui/textures.cpp app/ui/features.cpp app/ui/lists.cpp app/ui/i18n.cpp app/ui/fontset.cpp app/ui/frames.cpp
         resources/mixtape.rc)
     target_include_directories(Mixtape PRIVATE app app/ui app/audio app/net ${miniaudio_SOURCE_DIR} ${stb_SOURCE_DIR})
     target_compile_definitions(Mixtape PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

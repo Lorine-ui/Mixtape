@@ -38,7 +38,7 @@ struct Anim {
 };
 
 struct Palette {
-    float hue = 265, sat = 0.95f;
+    float hue = 265, sat = 0.95f, lum = 0.72f;
     ImU32 acc = 0, acc2 = 0, bg = 0;
     ImVec4 accV{}, acc2V{}, bgV{};
 };
@@ -46,7 +46,13 @@ struct Palette {
 ImVec4 hsl(float hueDeg, float s, float l, float a = 1.f);
 ImU32 u32(const ImVec4& c);
 ImU32 alpha(ImU32 c, float a);   // умножает прозрачность
-ImU32 white(float a = 1.f);
+ImU32 white(float a = 1.f);      // «чернила» интерфейса: белые на тёмных темах, почти чёрные на светлых
+ImU32 snow(float a = 1.f);       // всегда белый: поверх обложек, пластинки и тёмных плиток
+void setTone(bool light, bool darkOnAccent);  // раз в кадр по выбранной теме
+bool lightTheme();
+ImU32 surface(ImU32 dark);       // фон панели: на светлой теме белый с той же прозрачностью
+ImU32 onAcc(float a = 1.f);      // цвет текста и значков на кнопке цвета темы
+ImU32 onInk();                   // цвет значка на круге цвета «чернил»
 float clamp01(float x);
 float easeOut(float t);          // быстрое начало, мягкая остановка
 float lerp(float a, float b, float t);
@@ -64,7 +70,7 @@ std::string ellipsize(ImFont* f, float size, const std::string& s, float maxW);
 // ---------- иконки ----------
 enum class Icon {
     Play, Pause, Next, Prev, Shuffle, Loop, LoopOne, Heart, HeartFilled, Plus, Download, Check, Close, Search,
-    Scissors, Note, Dice, Gear, Home, Files, Trash, Volume, Import, Expand, Shrink, Save, Chart, Sparkle, User
+    Scissors, Note, Dice, Gear, Home, Files, Trash, Volume, Import, Expand, Shrink, Save, Chart, Sparkle, User, Queue
 };
 void icon(ImDrawList* dl, Icon ic, ImVec2 center, float size, ImU32 col);
 void setIconBackdrop(ImU32 bg);   // раз в кадр: цвет фона, чтобы полупрозрачные линии иконок не давали пятен на стыках

@@ -18,6 +18,7 @@ bool isValidSource(const std::string& source);
 struct Track {
     std::string id, source, ref;
     std::string title, artist, cover;
+    std::string ownCover;  // своя картинка (путь на этом устройстве); cover остаётся исходной
     std::string url;      // archive: ссылка на файл; local: путь к файлу
     double dur = 0;
     bool set = false;     // плейлист SoundCloud (играет как один «трек»)
@@ -48,6 +49,7 @@ Track trackFromJson(const Json& j);
 
 struct Playlist {
     std::string id, name;
+    std::string cover;  // своя картинка: «file:путь»; пусто — обычная плитка
     std::vector<std::string> ids;
 };
 Json toJson(const Playlist& p);

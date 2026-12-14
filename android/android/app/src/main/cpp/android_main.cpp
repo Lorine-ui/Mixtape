@@ -42,6 +42,7 @@ float g_density = 2.f;  // пикселей на «точку» интерфей
 // системные полосы лежат поверх него — интерфейс рисуем только внутри этого прямоугольника.
 ARect g_rect{0, 0, 0, 0};
 std::atomic<float> g_offX{0.f}, g_offY{0.f};  // смещение видимой части, в пикселях (для касаний)
+std::atomic<bool> g_glass{false};              // прозрачный фон
 std::atomic<unsigned> g_bg{0xFF0E0A14u};       // цвет фона темы: им закрашены полосы под системными кнопками
 
 EGLDisplay g_dpy = EGL_NO_DISPLAY;
@@ -72,6 +73,9 @@ bool eglInit() {
 
 void attachWindow(ANativeWindow* w) {
     if (g_win != EGL_NO_SURFACE) return;
+    EGLint fmt = 0;  // буфер с прозрачностью: сквозь фон видны обои
+    eglGetConfigAttrib(g_dpy, g_cfg, EGL_NATIVE_VISUAL_ID, &fmt);
+    ANativeWindow_setBuffersGeometry(w, 0, 0, fmt);
     g_win = eglCreateWindowSurface(g_dpy, g_cfg, w, nullptr);
     eglMakeCurrent(g_dpy, g_win, g_win, g_ctx);
 }
@@ -278,7 +282,9 @@ void JNICALL jOnPicked(JNIEnv* e, jclass, jint id, jobjectArray arr) {
 void JNICALL jOnMedia(JNIEnv*, jclass, jint action) {
     if (!g_mx) return;
     g_mx->post([action] {
-        g_mx->media(action == 1 ? mx::App::Media::Next : action == 2 ? mx::App::Media::Prev : mx::App::Media::PlayPause);
+        if (action == 3) g_mx->media(mx::App::Media::Stop);  // пауза: звонок, выдернули наушники
+        else if (action == 4) { if (!g_mx->isPlaying()) g_mx->togglePause(); }
+        else g_mx->media(action == 1 ? mx::App::Media::Next : action == 2 ? mx::App::Media::Prev : mx::App::Media::PlayPause);
     });
 }
 
@@ -314,7 +320,7 @@ mx::Platform makePlatform() {
     pf.setTitleBarColor = [](int r, int g, int b) {
         JNIEnv* e = mxa::env();
         static jmethodID m = staticMethod(e, "setBarsColor", "(I)V");
-        jint argb = static_cast<jint>(0xFF000000u | (static_cast<unsigned>(r) << 16) | (static_cast<unsigned>(g) << 8) | static_cast<unsigned>(b));
+        jint argb = static_cast<jint>((g_glass.load() ? 0x66000000u : 0xFF000000u) | (static_cast<unsigned>(r) << 16) | (static_cast<unsigned>(g) << 8) | static_cast<unsigned>(b));
         g_bg = static_cast<unsigned>(argb);
         e->CallStaticVoidMethod(mxa::activityClass(), m, argb);
         mxa::takeException(e);
@@ -362,6 +368,36 @@ mx::Platform makePlatform() {
         e->DeleteLocalRef(k);
         mxa::takeException(e);
     };
+    pf.pickFolder = [](std::function<void(std::string)> done) {
+        int id;
+        {
+            std::lock_guard<std::mutex> lk(g_cbMu);
+            id = g_nextId++;
+            g_pickCb[id] = [done](std::vector<std::string> p) { done(p.empty() ? std::string() : p[0]); };
+        }
+        JNIEnv* e = mxa::env();
+        static jmethodID m = staticMethod(e, "pickFolder", "(I)V");
+        e->CallStaticVoidMethod(mxa::activityClass(), m, id);
+        mxa::takeException(e);
+    };
+    pf.listFolder = [](const std::string& dir) {
+        std::vector<std::string> out;
+        JNIEnv* e = mxa::env();
+        static jmethodID m = staticMethod(e, "listFolder", "(Ljava/lang/String;)[Ljava/lang/String;");
+        jstring d = mxa::jstr(e, dir);
+        auto arr = static_cast<jobjectArray>(e->CallStaticObjectMethod(mxa::activityClass(), m, d));
+        mxa::takeException(e);
+        for (jsize i = 0; arr && i < e->GetArrayLength(arr); ++i) {
+            auto s = static_cast<jstring>(e->GetObjectArrayElement(arr, i));
+            out.push_back(mxa::str(e, s));
+            e->DeleteLocalRef(s);
+        }
+        if (arr) e->DeleteLocalRef(arr);
+        e->DeleteLocalRef(d);
+        return out;
+    };
+    pf.setGlass = [](bool on) { g_glass = on; };
+    pf.saveImage = [publish = &pf.publishFile](const std::string& path) { return (*publish)(path, "image"); };
     pf.openUrl = [](const std::string& url) {
         JNIEnv* e = mxa::env();
         static jmethodID m = staticMethod(e, "openUrl", "(Ljava/lang/String;)V");
@@ -430,13 +466,27 @@ mx::Platform makePlatform() {
         if (r) e->DeleteLocalRef(r);
         return out;
     };
-    pf.nowPlaying = [](bool playing, const std::string& title, const std::string& artist) {
+    pf.takeShared = [] {
         JNIEnv* e = mxa::env();
-        static jmethodID m = staticMethod(e, "nowPlaying", "(ZLjava/lang/String;Ljava/lang/String;)V");
-        jstring t = mxa::jstr(e, title), a = mxa::jstr(e, artist);
-        e->CallStaticVoidMethod(mxa::activityClass(), m, static_cast<jboolean>(playing), t, a);
+        static jmethodID m = staticMethod(e, "takeShared", "()Ljava/lang/String;");
+        jstring s = static_cast<jstring>(e->CallStaticObjectMethod(mxa::activityClass(), m));
+        mxa::takeException(e);
+        std::string out;
+        if (s) {
+            const char* c = e->GetStringUTFChars(s, nullptr);
+            if (c) { out = c; e->ReleaseStringUTFChars(s, c); }
+            e->DeleteLocalRef(s);
+        }
+        return out;
+    };
+    pf.nowPlaying = [](bool playing, const std::string& title, const std::string& artist, const std::string& cover) {
+        JNIEnv* e = mxa::env();
+        static jmethodID m = staticMethod(e, "nowPlaying", "(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        jstring t = mxa::jstr(e, title), a = mxa::jstr(e, artist), c = mxa::jstr(e, cover);
+        e->CallStaticVoidMethod(mxa::activityClass(), m, static_cast<jboolean>(playing), t, a, c);
         e->DeleteLocalRef(t);
         e->DeleteLocalRef(a);
+        e->DeleteLocalRef(c);
         mxa::takeException(e);
     };
     return pf;
@@ -552,10 +602,23 @@ void android_main(android_app* app) {
 
         glViewport(0, 0, pw, ph);
         unsigned bg = g_bg.load();  // под системными полосами — цвет фона темы
-        glClearColor(static_cast<float>((bg >> 16) & 0xFF) / 255.f, static_cast<float>((bg >> 8) & 0xFF) / 255.f,
-                     static_cast<float>(bg & 0xFF) / 255.f, 1.f);
+        if (g_glass.load()) glClearColor(0.f, 0.f, 0.f, 0.f);
+        else glClearColor(static_cast<float>((bg >> 16) & 0xFF) / 255.f, static_cast<float>((bg >> 8) & 0xFF) / 255.f,
+                          static_cast<float>(bg & 0xFF) / 255.f, 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(dd);
+        ImVec4 shot;
+        if (ui.takeCapture(shot)) {  // картинка «Итоги месяца»: читаем кусок готового кадра (строки снизу вверх)
+            const int x0 = std::max(0, static_cast<int>(shot.x * s + ox)), y0 = std::max(0, static_cast<int>(shot.y * s + oy));
+            const int cw = std::min(pw, static_cast<int>(shot.z * s + ox)) - x0, ch = std::min(ph, static_cast<int>(shot.w * s + oy)) - y0;
+            if (cw > 0 && ch > 0) {
+                std::vector<unsigned char> px(static_cast<std::size_t>(cw) * ch * 4), flip(px.size());
+                glReadPixels(x0, ph - y0 - ch, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+                for (int row = 0; row < ch; ++row)
+                    std::memcpy(&flip[static_cast<std::size_t>(row) * cw * 4], &px[static_cast<std::size_t>(ch - 1 - row) * cw * 4], static_cast<std::size_t>(cw) * 4);
+                ui.captured(std::move(flip), cw, ch);
+            }
+        }
         eglSwapBuffers(g_dpy, g_win);
     }
 }

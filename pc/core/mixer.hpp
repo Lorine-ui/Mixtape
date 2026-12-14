@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "cuts.hpp"
+#include "dsp.hpp"
 
 namespace mx {
 
@@ -24,6 +25,8 @@ public:
     Mixer(ISource& src, uint32_t sampleRate);
 
     void setSegment(const Segment& seg) { seg_ = seg; }
+    // Эквалайзер и поправка громкости этой песни (1 — без изменений)
+    void setEffects(const EqGains& db, float trackGain) { eq_.set(db, sr_); trackGain_ = trackGain; }
     void setRate(double r);            // 0.5 .. 2.0; высота тона меняется вместе со скоростью, как у пластинки
     void setVolume(float v) { volume_ = v < 0 ? 0 : v > 1 ? 1 : v; }
     void seek(double sec);
@@ -45,6 +48,8 @@ private:
     Segment seg_;
     double rate_ = 1;
     float volume_ = 1, gain_ = 1;
+    Equalizer eq_;
+    float trackGain_ = 1.f;
     double dur_ = 0;
 
     std::vector<float> buf_;   // исходные кадры, ещё не использованные целиком

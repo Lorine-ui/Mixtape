@@ -1,4 +1,5 @@
 // Экраны со списками: главная, поиск, «Моя музыка», плейлисты, фрагменты.
+#include "version.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +23,8 @@ float Ui::contentWidth(float avail) const {
 }
 
 void Ui::drawContent(ImVec2 pos, ImVec2 size) {
+    listMin_ = pos;
+    listSize_ = size;
     float top = 76.f;
     ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y + top));
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.f);
@@ -58,10 +61,13 @@ void Ui::rows(const std::vector<const Track*>& list, float w, bool inPlaylist, c
     }
     ImGui::SetCursorScreenPos(ImVec2(o.x, o.y));
     ImGui::Dummy(ImVec2(1, static_cast<float>(list.size()) * rowH_));
+    if (reorder_ && inPlaylist) reorderDrag(list, ImVec2(o.x + kPad - 12.f, o.y), w - kPad * 2 + 24.f);
     ImGui::PopID();
 }
 
 void Ui::row(const Track& t, const std::vector<std::string>& ids, ImVec2 p, float w, int index, bool inPlaylist) {
+    if (selecting_) { selectRow(t, p, w); return; }
+    if (reorder_ && inPlaylist) { reorderRow(t, p, w, ids.front()); return; }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // плавное появление строк: каждая чуть позже предыдущей
     float age = static_cast<float>(app_.now() - viewStart_);
@@ -96,11 +102,11 @@ void Ui::row(const Track& t, const std::vector<std::string>& ids, ImVec2 p, floa
             float amp = cs * 0.3f;
             float bh = app_.isPlaying() ? 6.f + amp * (0.5f + 0.5f * std::sin(time_ * (6.f + static_cast<float>(i) * 2.f) + static_cast<float>(i) * 1.7f)) : 6.f;
             float bx = cp.x + cs / 2 - 9.f + static_cast<float>(i) * 7.f;
-            dl->AddRectFilled(ImVec2(bx, mid + cs * 0.2f - bh), ImVec2(bx + 4, mid + cs * 0.2f), pal_.acc, 2.f);
+            dl->AddRectFilled(ImVec2(bx, mid + cs * 0.2f - bh), ImVec2(bx + 4, mid + cs * 0.2f), lightTheme() ? snow(1.f) : pal_.acc, 2.f);
         }
     } else if (k > 0.01f) {
         dl->AddRectFilled(cp, cp + ImVec2(cs, cs), IM_COL32(0, 0, 0, static_cast<int>(110 * k)), radius(10.f));
-        icon(dl, Icon::Play, ImVec2(cp.x + cs / 2, mid), cs * 0.45f, white(k));
+        icon(dl, Icon::Play, ImVec2(cp.x + cs / 2, mid), cs * 0.45f, snow(k));
     }
 
     // справа налево: кнопки, длительность, источник
@@ -115,10 +121,10 @@ void Ui::row(const Track& t, const std::vector<std::string>& ids, ImVec2 p, floa
     } else if (t.clip && app_.view == ViewKind::Clips) {
         if (btn("##delClip", Icon::Trash, false, "Удалить фрагмент")) {
             std::string id = t.id;
-            confirm("Удалить фрагмент «" + t.title + "»?", [this, id] { app_.lib.remove(id); app_.touch(); });
+            confirm("Удалить фрагмент «" + t.title + "»?", [this, id] { app_.deleteClip(id); });
         }
     }
-    if (btn("##pl", Icon::Plus, false, "Добавить в плейлист")) { pickTrack_ = t; openModal(Modal::AddToPlaylist); }
+    if (btn("##pl", Icon::Plus, false, "Добавить в плейлист")) { pickTrack_ = t; pickMany_.clear(); openModal(Modal::AddToPlaylist); }
     if (!t.clip) {
         if (app_.exporting.count(t.id)) {
             rx -= 34.f;
@@ -198,23 +204,26 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
     const float ts = tile ? 128.f : 0.f;
     float tx = x;
     if (tile) {
-        Icon ic = app_.view == ViewKind::Library ? Icon::HeartFilled : app_.view == ViewKind::Clips ? Icon::Scissors
+        Icon ic = app_.view == ViewKind::History ? Icon::Loop : app_.view == ViewKind::Library ? Icon::HeartFilled : app_.view == ViewKind::Clips ? Icon::Scissors
                 : app_.view == ViewKind::Offline ? Icon::Download : app_.view == ViewKind::ForYou ? Icon::Sparkle
                 : app_.view == ViewKind::Stats ? Icon::Chart : app_.view == ViewKind::Artist ? Icon::User : Icon::Note;
         float hue = app_.view == ViewKind::Playlist ? hueOf(title) : pal_.hue;
         ImVec2 t0(x, yy), t1(x + ts, yy + ts);
         softShadow(dl, t0, t1, radius(18.f), 18.f, 0.5f * a);
-        dl->AddRectFilled(t0, t1, u32(hsl(hue, 0.55f, 0.34f, a)), radius(18.f));
+        const float tsat = app_.view == ViewKind::Playlist ? 0.55f : std::min(0.55f, pal_.sat);  // одноцветным темам — серая плитка
+        dl->AddRectFilled(t0, t1, u32(hsl(hue, tsat, lightTheme() ? 0.22f : 0.34f, a)), radius(18.f));
         dl->PushClipRect(t0, t1, true);
-        glow(dl, t0 + ImVec2(ts * 0.38f, ts * 0.36f), ts * 0.55f, u32(hsl(hue + 30.f, 0.8f, 0.62f)), 0.55f * a, 24);
+        glow(dl, t0 + ImVec2(ts * 0.38f, ts * 0.36f), ts * 0.55f, u32(hsl(hue + 30.f, std::min(0.8f, tsat * 1.45f), 0.62f)), 0.55f * a, 24);
         dl->PopClipRect();
-        const std::string coverUrl = app_.view == ViewKind::Artist ? app_.artist.cover : app_.view == ViewKind::Album ? app_.album.cover : std::string();
+        std::string coverUrl = app_.view == ViewKind::Artist ? app_.artist.cover : app_.view == ViewKind::Album ? app_.album.cover : std::string();
+        if (app_.view == ViewKind::Playlist)
+            if (const Playlist* pl = app_.lib.playlist(app_.viewPlaylist)) coverUrl = pl->cover;
         const ImTextureID ctex = coverUrl.empty() ? ImTextureID(0) : tex_.cover(coverUrl);
-        if (ctex) dl->AddImageRounded(ctex, t0, t1, ImVec2(0, 0), ImVec2(1, 1), white(a), radius(18.f));
-        else icon(dl, ic, ImVec2(x + ts / 2, yy + ts / 2), ts * 0.38f, white(0.95f * a));
+        if (ctex) dl->AddImageRounded(ctex, t0, t1, ImVec2(0, 0), ImVec2(1, 1), snow(a), radius(18.f));
+        else icon(dl, ic, ImVec2(x + ts / 2, yy + ts / 2), ts * 0.38f, snow(0.95f * a));
         tx = x + ts + 24.f;
     }
-    const char* kicker = app_.view == ViewKind::Library ? "КОЛЛЕКЦИЯ" : app_.view == ViewKind::Playlist ? "ПЛЕЙЛИСТ"
+    const char* kicker = app_.view == ViewKind::History ? "ИСТОРИЯ" : app_.view == ViewKind::Library ? "КОЛЛЕКЦИЯ" : app_.view == ViewKind::Playlist ? "ПЛЕЙЛИСТ"
                        : app_.view == ViewKind::Clips ? "ФРАГМЕНТЫ" : app_.view == ViewKind::Offline ? "БЕЗ ИНТЕРНЕТА"
                        : app_.view == ViewKind::ForYou ? "ПОДБОРКА" : app_.view == ViewKind::Stats ? "ВАША МУЗЫКА"
                        : app_.view == ViewKind::Artist ? "ИСПОЛНИТЕЛЬ" : app_.view == ViewKind::Album ? "АЛЬБОМ" : "ПОИСК";
@@ -229,8 +238,10 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
     const float headH = tile ? ts : textBlock;
     float by = yy + headH + 22, bx = x;
     bool any = false;
+    int extraRows = 0;
     auto btn = [&](const char* id, const std::string& label, bool primary, bool active, Icon ic) {
         float bw = pillWidth(label, true);
+        if (bx > x && bx + bw > o.x + w - kPad) { bx = x; by += bh + 10.f; ++extraRows; }  // не влезает — на новую строку
         bool r = pill(id, dl, ImVec2(bx, by), ImVec2(bw, bh), label, primary, active, &ic);
         bx += bw + 10.f;
         any = true;
@@ -257,6 +268,15 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
         if (anyOnline && btn("##offAll", "Скачать все", false, false, Icon::Download)) app_.offlineAll(list);
     }
     if (app_.view == ViewKind::Library && btn("##addFiles", "Добавить файлы", false, false, Icon::Files)) app_.addFiles();
+    if (app_.platform.pickFolder && (app_.view == ViewKind::Library || app_.view == ViewKind::Playlist || app_.view == ViewKind::Offline)) {
+        const auto& fsv = app_.folderSave;
+        if (fsv.running) {
+            const std::string stop = "Остановить сохранение";
+            if (btn("##toDirStop", stop + " " + std::to_string(fsv.done) + "/" + std::to_string(fsv.total), false, true, Icon::Close)) app_.cancelFolderSave();
+        } else if (!list.empty() && btn("##toDir", "В папку", false, false, Icon::Save)) {
+            app_.saveToFolder(list);
+        }
+    }
     if (app_.view == ViewKind::ForYou && !app_.recsLoading && btn("##recNew", "Подобрать заново", list.empty(), false, Icon::Sparkle))
         app_.loadRecs(true);
     if (app_.view == ViewKind::Offline) {
@@ -276,17 +296,22 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
         app_.search(n);
     }
     if (app_.view == ViewKind::Playlist) {
+        if (btn("##renPl", "Переименовать", false, false, Icon::Note)) { renameBuf_ = title; openModal(Modal::Rename); }
+        if (!list.empty() && btn("##shPl", "Поделиться", false, false, Icon::Import)) app_.sharePlaylist(app_.viewPlaylist);
+        if (btn("##covPl", "Обложка", false, false, Icon::Files)) {
+            const std::string id = app_.viewPlaylist;
+            pickImageFile([this, id](std::string src) { app_.setPlaylistCover(id, src); });
+        }
         if (btn("##delPl", "Удалить плейлист", false, false, Icon::Trash)) {
             std::string id = app_.viewPlaylist, name = title;
             confirm("Удалить плейлист «" + name + "»? Песни останутся в «Моей музыке».", [this, id] {
-                app_.lib.removePlaylist(id);
-                app_.touch();
+                app_.deletePlaylist(id);
                 app_.openView(ViewKind::Library);
             });
         }
     }
     ImGui::PopID();
-    y += headH + (any ? 22.f + bh + 26.f : 30.f);
+    y += headH + (any ? 22.f + bh + 26.f + static_cast<float>(extraRows) * (bh + 10.f) : 30.f);
 }
 
 // Сетка альбомов (или синглов): по умолчанию один ряд, «Показать все» раскрывает остальные.
@@ -370,6 +395,11 @@ void Ui::viewList(ImVec2 size) {
                 ? "Добавьте несколько песен в «Мою музыку» или послушайте что-нибудь — и здесь появится похожая музыка."
                 : "Для подбора нужен интернет.";
             break;
+        case ViewKind::History:
+            title = "Недавно слушали";
+            sub = songsCount(list.size());
+            empty = "Здесь появятся песни, которые вы слушали хотя бы десять секунд.";
+            break;
         case ViewKind::Offline: {
             title = "Офлайн";
             char mb[32];
@@ -410,6 +440,8 @@ void Ui::viewList(ImVec2 size) {
         default: break;
     }
     listHeader(w, title, sub, list, y);
+    if (app_.listTotal > 0 && (app_.view == ViewKind::Library || app_.view == ViewKind::Playlist || app_.view == ViewKind::Offline || app_.view == ViewKind::Clips))
+        listTools(w, y, list);
 
     if (app_.view == ViewKind::Search && (!app_.sourceStatus.empty() || !app_.linkTracks.empty())) {
         // состояние источников: своя строка под кнопками (раньше плашки налезали на «Слушать»)
@@ -462,7 +494,7 @@ void Ui::viewList(ImVec2 size) {
     }
 
     if (list.empty()) {
-        if (!empty.empty()) {
+        if (!empty.empty() && app_.listFilter.empty()) {
             float yy = o.y + y - ImGui::GetScrollY() + 20.f;
             drawText(dl, F_.regular, 15.f, ImVec2(o.x + kPad, yy), white(0.5f), empty, w - kPad * 2);
         }
@@ -479,6 +511,12 @@ void Ui::viewHome(ImVec2 size) {
     float w = contentWidth(size.x), y = 8.f;
     float a = easeOut(static_cast<float>((app_.now() - viewStart_) / 0.5));
 
+    if (!app_.newVersion.empty() && app_.platform.openUrl) {
+        const std::string label = "Скачать новую версию " + app_.newVersion;
+        const float bw = pillWidth(label, false) + 8.f;
+        if (pill("##hUpd", dl, ImVec2(o.x + kPad, o.y + y - ImGui::GetScrollY()), ImVec2(bw, 40), label, true)) app_.platform.openUrl(kReleasePage);
+        y += 54.f;
+    }
     // баннер с приветствием по времени суток
     {
         std::time_t now = std::time(nullptr);
@@ -613,6 +651,11 @@ void Ui::viewStats(ImVec2 size) {
     listHeader(w, "Статистика", "Сколько и что вы слушаете в Mixtape", top, y);
     float x = o.x + kPad, inner = w - kPad * 2;
     auto sy = [&] { return o.y + y - ImGui::GetScrollY(); };
+    if (pill("##recap", dl, ImVec2(x, sy()), ImVec2(pillWidth("Итоги месяца", false) + 16, 38), "Итоги месяца", true)) {
+        recapBack_ = 0;
+        openModal(Modal::Recap);
+    }
+    y += 52.f;
 
     if (st.totalSec() < 60) {
         drawText(dl, F_.regular, 15.f, ImVec2(x, sy() + 6), white(0.55f),

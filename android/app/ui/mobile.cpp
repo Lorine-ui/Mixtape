@@ -16,6 +16,7 @@ namespace mx::ui {
 // отпускания ещё немного катится по инерции.
 void Ui::touchScroll() {
     if (!mobile_) return;
+    if (!dragId_.empty()) { dragWin_ = 0; return; }  // тянут песню: список не прокручиваем
     ImGuiWindow* w = ImGui::GetCurrentWindow();
     ImGuiIO& io = ImGui::GetIO();
     ImGuiID id = w->ID;
@@ -115,11 +116,11 @@ void Ui::drawTabBar() {
     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 a(0, W_.y - h), b(W_.x, W_.y);
-    dl->AddRectFilled(a, b, IM_COL32(12, 10, 18, static_cast<int>(200 + 55 * panelA_)));
+    dl->AddRectFilled(a, b, surface(IM_COL32(12, 10, 18, static_cast<int>(200 + 55 * panelA_))));
     dl->AddLine(a, ImVec2(b.x, a.y), white(0.07f), 1.f);
     struct Tab { const char* id; Icon ic; const char* label; bool active; };
     bool moreActive = modal_ == Modal::More || app_.view == ViewKind::Clips || app_.view == ViewKind::Playlist ||
-                      app_.view == ViewKind::ForYou || app_.view == ViewKind::Stats;
+                      app_.view == ViewKind::ForYou || app_.view == ViewKind::Stats || app_.view == ViewKind::History;
     const Tab tabs[] = {
         {"##tHome", Icon::Home, "Главная", app_.view == ViewKind::Home || app_.view == ViewKind::Search},
         {"##tLib", Icon::HeartFilled, "Моя музыка", app_.view == ViewKind::Library},
@@ -176,7 +177,7 @@ void Ui::drawMiniMobile() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p(x, y), q(x + w, y + h);
     softShadow(dl, p, q, radius(18.f), 14.f, 0.5f);
-    dl->AddRectFilled(p, q, IM_COL32(24, 20, 34, 250), radius(18.f));
+    dl->AddRectFilled(p, q, surface(IM_COL32(24, 20, 34, 250)), radius(18.f));
     dl->AddRectFilled(p, q, alpha(pal_.acc, 0.10f), radius(18.f));
 
     // касание карточки (кроме кнопок справа) открывает проигрыватель
@@ -209,6 +210,13 @@ void Ui::modalMore(ImVec2 o, ImVec2 sz) {
     float x = o.x + 20, w = sz.x - 40, y = o.y + 22;
     drawText(dl, F_.bold, 22.f, ImVec2(x, y), white(0.98f), "Ещё");
     y += 48;
+    // всё меню прокручивается одним куском: на невысоком экране нижние пункты иначе недостать
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::BeginChild("##moreAll", ImVec2(w, std::max(60.f, o.y + sz.y - y - 16)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    touchScroll();
+    dl = ImGui::GetWindowDrawList();
+    const float top = y;
+    y -= ImGui::GetScrollY();
     auto item = [&](const char* id, Icon ic, const std::string& label, const std::string& sub) {
         Hit hh = hit(id, ImVec2(x, y), ImVec2(w, 52));
         ItemFx it = listItem(dl, hh, ImVec2(x, y), ImVec2(x + w, y + 52), false, radius(14.f), false);
@@ -222,8 +230,10 @@ void Ui::modalMore(ImVec2 o, ImVec2 sz) {
     if (item("##mProf", Icon::User, "Профиль", "Ник, фото, цвет и рамка")) openModal(Modal::Profile);
     if (item("##mRec", Icon::Sparkle, "Для вас", "Похожее на то, что вы слушаете")) { closeModal(); app_.openView(ViewKind::ForYou); }
     if (item("##mStat", Icon::Chart, "Статистика", "Сколько и что вы слушаете")) { closeModal(); app_.openView(ViewKind::Stats); }
+    if (item("##mHist", Icon::Loop, "Недавно слушали", "Всё, что играло, даже если вы это не сохранили")) { closeModal(); app_.openView(ViewKind::History); }
     if (item("##mClips", Icon::Scissors, "Фрагменты", "Кусочки песен")) { closeModal(); app_.openView(ViewKind::Clips); }
     if (item("##mRnd", Icon::Dice, "Случайная песня", "Удивите себя")) { closeModal(); app_.randomSong(); }
+    if (item("##mQueue", Icon::Queue, "Очередь", "Что будет играть дальше")) openModal(Modal::Queue);
     if (item("##mImp", Icon::Import, "Перенести плейлист", "Spotify, YouTube, SoundCloud")) { importLink_.clear(); openModal(Modal::Import); }
     if (item("##mFiles", Icon::Files, "Добавить файлы", "Музыка с телефона")) { closeModal(); app_.addFiles(); }
     if (item("##mSet", Icon::Gear, "Настройки", "Вид, звук, источники, данные")) { settingsTab_ = -1; openModal(Modal::Settings); }
@@ -234,25 +244,21 @@ void Ui::modalMore(ImVec2 o, ImVec2 sz) {
     drawText(dl, F_.bold, 12.f, ImVec2(x, y), alpha(pal_.acc, 0.9f), "ПЛЕЙЛИСТЫ");
     if (iconButton("##mNewPl", dl, ImVec2(x + w - 16, y + 7), 36.f, Icon::Plus, false)) { newPlName_.clear(); openModal(Modal::NewPlaylist); }
     y += 28;
-    // список плейлистов прокручивается, если не помещается
-    ImGui::SetCursorScreenPos(ImVec2(x, y));
-    ImGui::BeginChild("##morePl", ImVec2(w, std::max(60.f, o.y + sz.y - y - 16)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-    touchScroll();
-    ImDrawList* cd = ImGui::GetWindowDrawList();
-    float cy = y - ImGui::GetScrollY();
+    ImDrawList* cd = dl;
+    float cy = y;
     for (auto& pl : app_.lib.playlists) {
         ImGui::PushID(pl.id.c_str());
         Hit hh = hit("##pl", ImVec2(x, cy), ImVec2(w, 50));
         listItem(cd, hh, ImVec2(x, cy), ImVec2(x + w, cy + 50), false, radius(12.f), false);
         cd->AddRectFilled(ImVec2(x + 8, cy + 7), ImVec2(x + 44, cy + 43), u32(hsl(hueOf(pl.name), 0.5f, 0.32f)), 9.f);
-        icon(cd, Icon::Note, ImVec2(x + 26, cy + 25), 18.f, white(0.85f));
+        icon(cd, Icon::Note, ImVec2(x + 26, cy + 25), 18.f, snow(0.85f));
         twoLines(cd, x + 56, cy + 25, w - 64, pl.name, 15.f, white(0.92f), songsCount(pl.ids.size()), 12.f, white(0.45f));
         if (hh.clicked) { closeModal(); app_.openView(ViewKind::Playlist, pl.id); }
         cy += 54;
         ImGui::PopID();
     }
     if (app_.lib.playlists.empty()) drawText(cd, F_.regular, 14.f, ImVec2(x + 4, cy + 6), white(0.45f), "Пока нет плейлистов — нажмите «+»");
-    float contentH = cy + ImGui::GetScrollY() - y + 10;
+    const float contentH = cy + ImGui::GetScrollY() - top + (app_.lib.playlists.empty() ? 40.f : 10.f);
     ImGui::SetCursorPos(ImVec2(0, 0));
     ImGui::Dummy(ImVec2(1, std::max(1.f, contentH)));
     ImGui::EndChild();

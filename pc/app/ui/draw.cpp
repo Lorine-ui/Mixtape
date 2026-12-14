@@ -38,7 +38,23 @@ ImU32 alpha(ImU32 c, float a) {
     al = std::max(0.f, std::min(255.f, al));
     return (c & ~IM_COL32_A_MASK) | (static_cast<ImU32>(al) << IM_COL32_A_SHIFT);
 }
-ImU32 white(float a) { return IM_COL32(255, 255, 255, static_cast<int>(clamp01(a) * 255.f)); }
+namespace {
+bool g_light = false, g_darkOnAcc = true;
+}
+void setTone(bool light, bool darkOnAccent) { g_light = light; g_darkOnAcc = darkOnAccent; }
+bool lightTheme() { return g_light; }
+ImU32 snow(float a) { return IM_COL32(255, 255, 255, static_cast<int>(clamp01(a) * 255.f)); }
+ImU32 white(float a) {
+    if (!g_light) return snow(a);
+    // тёмные чернила на светлом заметны хуже белых на тёмном — слабые прозрачности чуть усиливаем
+    return IM_COL32(22, 22, 26, static_cast<int>(std::pow(clamp01(a), 0.82f) * 255.f));
+}
+ImU32 surface(ImU32 dark) { return g_light ? (dark | 0x00FFFFFFu) : dark; }
+ImU32 onAcc(float a) {
+    int al = static_cast<int>(clamp01(a) * 255.f);
+    return g_darkOnAcc ? IM_COL32(14, 10, 20, al) : IM_COL32(255, 255, 255, al);
+}
+ImU32 onInk() { return g_light ? IM_COL32(255, 255, 255, 255) : IM_COL32(14, 12, 22, 255); }
 float clamp01(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 float easeOut(float t) { t = clamp01(t); return t >= 1.f ? 1.f : 1.f - std::pow(2.f, -10.f * t); }
 float lerp(float a, float b, float t) { return a + (b - a) * t; }
@@ -323,6 +339,12 @@ void icon(ImDrawList* dl, Icon ic, ImVec2 c, float s, ImU32 col) {
             p.rstroke({ImVec2(3, 16), ImVec2(8, 16), ImVec2(8, 21)}, 2.f);
             p.rstroke({ImVec2(16, 21), ImVec2(16, 16), ImVec2(21, 16)}, 2.f);
             break;
+        case Icon::Queue:  // три строки и треугольник «играть»
+            p.line(4.f, 6.f, 20.f, 6.f);
+            p.line(4.f, 12.f, 20.f, 12.f);
+            p.line(4.f, 18.f, 11.f, 18.f);
+            p.stroke({ImVec2(15.f, 15.f), ImVec2(20.f, 18.f), ImVec2(15.f, 21.f)}, true);
+            break;
         case Icon::User:
             p.circle(12.f, 8.f, 4.2f);
             p.rstroke({ImVec2(4.f, 21.f), ImVec2(4.f, 18.5f), ImVec2(8.f, 14.5f), ImVec2(16.f, 14.5f), ImVec2(20.f, 18.5f), ImVec2(20.f, 21.f)}, 3.f);
@@ -380,6 +402,7 @@ void glow(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float strength, int step
 }
 
 void softShadow(ImDrawList* dl, ImVec2 a, ImVec2 b, float rounding, float spread, float strength) {
+    if (g_light) strength *= 0.38f;  // на светлом фоне тень заметна сильнее
     const int n = 7;
     for (int i = n; i >= 1; --i) {
         float e = spread * static_cast<float>(i) / n;
@@ -619,6 +642,34 @@ void drawSpot(ImDrawList* dl, ImVec2 W, float t, const Palette& p) {
         }
 }
 
+// «Глянец»: крупные блестящие капли и мягкие лучи света — на светлых темах белые, на тёмной графитовые.
+void drawGloss(ImDrawList* dl, ImVec2 W, float t, const Palette& p) {
+    const bool light = p.bgV.x + p.bgV.y + p.bgV.z > 1.5f;
+    const float s = std::min(W.x, W.y);
+    // лучи света из левого верхнего угла
+    for (int i = 0; i < 3; ++i) {
+        float x0 = W.x * (0.10f + 0.20f * static_cast<float>(i)), wd = s * (0.05f + 0.02f * static_cast<float>(i));
+        ImVec2 q[4] = {ImVec2(x0, 0), ImVec2(x0 + wd, 0), ImVec2(x0 + wd * 2.2f + W.y * 0.45f, W.y), ImVec2(x0 + W.y * 0.45f, W.y)};
+        dl->AddConvexPolyFilled(q, 4, IM_COL32(255, 255, 255, light ? 46 : 7));
+    }
+    struct Orb { float x, y, r, phase; };
+    static const Orb orbs[] = {{0.60f, 0.02f, 0.15f, 0.f}, {0.66f, 0.99f, 0.12f, 2.1f}, {0.98f, 0.55f, 0.20f, 4.0f}, {0.02f, 0.86f, 0.09f, 1.2f}};
+    for (const Orb& o : orbs) {
+        float r = s * o.r;
+        ImVec2 c(W.x * o.x, W.y * o.y + std::sin(t * 0.35f + o.phase) * s * 0.012f);
+        for (int i = 6; i >= 1; --i)  // мягкая тень под каплей
+            dl->AddCircleFilled(ImVec2(c.x + r * 0.10f, c.y + r * 0.22f), r * (1.f + 0.07f * static_cast<float>(i)), IM_COL32(0, 0, 0, light ? 5 : 14), 48);
+        const int steps = 14;  // объём: от края к блику свет становится ярче
+        for (int i = 0; i < steps; ++i) {
+            float k = static_cast<float>(i) / static_cast<float>(steps - 1);
+            float base = light ? lerp(212.f, 255.f, k) : lerp(16.f, 74.f, k * k);
+            int v = static_cast<int>(base);
+            dl->AddCircleFilled(ImVec2(c.x - r * 0.28f * k, c.y - r * 0.32f * k), r * (1.f - 0.82f * k), IM_COL32(v, v, v + (light ? 0 : 4), 255), 48);
+        }
+        dl->AddCircle(c, r, IM_COL32(255, 255, 255, light ? 150 : 28), 48, 1.5f);
+    }
+}
+
 }  // namespace
 
 void drawDeco(ImDrawList* dl, ImVec2 W, float t, const Palette& p, int style) {
@@ -627,6 +678,7 @@ void drawDeco(ImDrawList* dl, ImVec2 W, float t, const Palette& p, int style) {
         case 2: drawTorn(dl, W, p); break;
         case 3: drawHalftone(dl, W, t, p); break;
         case 4: drawSpot(dl, W, t, p); break;
+        case 5: drawGloss(dl, W, t, p); break;
         default: break;
     }
 }

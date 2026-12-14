@@ -14,6 +14,7 @@ struct TrackStat {
     double sec = 0;   // сколько секунд звучала
     int plays = 0;    // сколько раз прослушана
     Track track;      // чтобы показать и включить песню, даже если её уже нет в библиотеке
+    long long last = 0;  // когда слушали в последний раз (секунды с 1970 года)
 };
 
 struct ArtistStat {
@@ -36,7 +37,15 @@ public:
     int playCount() const;
     // самые слушаемые: по числу прослушиваний, при равенстве — по времени
     std::vector<const TrackStat*> topTracks(std::size_t n) const;
+    // что играло последним, не короче десяти секунд; новое — сверху
+    std::vector<const TrackStat*> recent(std::size_t n) const;
     std::vector<ArtistStat> topArtists(std::size_t n) const;
+
+    // По месяцам ("2026-12"): что слушали. monthTop возвращает время и прослушивания только за этот месяц.
+    std::vector<std::string> months() const;
+    double monthSec(const std::string& month) const;
+    std::vector<TrackStat> monthTop(const std::string& month, std::size_t n) const;
+    std::vector<ArtistStat> monthArtists(const std::string& month, std::size_t n) const;
 
     Json toJson() const;
     void fromJson(const Json& j);
@@ -44,6 +53,8 @@ public:
 private:
     std::map<std::string, TrackStat> tracks_;  // ключ — id песни (у фрагментов — id исходной песни)
     std::map<std::string, double> days_;
+    struct Part { double sec = 0; int plays = 0; };
+    std::map<std::string, std::map<std::string, Part>> months_;  // месяц -> песня -> сколько
     double total_ = 0;
 };
 

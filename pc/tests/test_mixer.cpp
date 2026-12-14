@@ -47,6 +47,25 @@ static std::vector<float> drain(Mixer& m, uint64_t chunk, uint64_t maxFrames = 1
 }
 
 int main() {
+    run("эквалайзер выключен — звук не трогается, усиление ограничено", [] {
+        Equalizer e;
+        e.set(EqGains{}, 48000);
+        CHECK(e.flat());
+        e.set(eqPreset(1), 48000);
+        CHECK(!e.flat());
+        CHECK(softLimit(0.5f) == 0.5f);
+        CHECK(softLimit(3.f) <= 1.f && softLimit(-3.f) >= -1.f);
+    });
+    run("одинаковая громкость: тихую усиливаем, громкую приглушаем", [] {
+        std::vector<float> quiet(48000, 0.05f), loud(48000, 0.8f), silence(48000, 0.f);
+        Loudness q, l, z;
+        q.add(quiet.data(), quiet.size());
+        l.add(loud.data(), loud.size());
+        z.add(silence.data(), silence.size());
+        CHECK(q.gain() > 1.5f);
+        CHECK(l.gain() < 0.5f);
+        CHECK(z.gain() == 1.f);
+    });
     run("обычное воспроизведение", [] {
         Ramp s(5000);
         Mixer m(s, 1000);

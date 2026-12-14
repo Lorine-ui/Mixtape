@@ -5,6 +5,7 @@
 #include <future>
 #include <random>
 #include <stdexcept>
+#include <set>
 #include <thread>
 
 #include "rank.hpp"
@@ -467,8 +468,50 @@ PlaylistInfo Net::ytPlaylist(const std::string& listId) {
     std::string id;
     for (char c : listId) if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') id += c;
     if (id.empty()) fail("Нет id плейлиста");
-    return parseYtPlaylist(get("https://www.youtube.com/playlist?list=" + id,
-                               {{"User-Agent", kUA}, {"Accept-Language", "en-US,en;q=0.9"}, {"Cookie", "CONSENT=YES+1; SOCS=CAI"}}));
+    const Headers h = {{"User-Agent", kUA}, {"Accept-Language", "en-US,en;q=0.9"}, {"Cookie", "CONSENT=YES+1; SOCS=CAI"}};
+    const std::string page = get("https://www.youtube.com/playlist?list=" + id, h);
+    PlaylistInfo pl = parseYtPlaylist(page);
+    // страница содержит только первую сотню; остальное запрашивается порциями, как при прокрутке на сайте
+    std::string ver = "2.20261210.00.00";
+    const std::string key = "\"INNERTUBE_CLIENT_VERSION\":\"";
+    const std::size_t at = page.find(key);
+    if (at != std::string::npos) {
+        const std::size_t from = at + key.size(), to = page.find('"', from);
+        if (to != std::string::npos && to - from < 40) ver = page.substr(from, to - from);
+    }
+    std::set<std::string> seen;  // защита от повторяющейся метки
+    for (int n = 0; n < 100 && !pl.more.empty() && seen.insert(pl.more).second; ++n) {
+        Json client = Json::object();
+        client.set("clientName", Json("WEB"));
+        client.set("clientVersion", Json(ver));
+        client.set("hl", Json("en"));
+        client.set("gl", Json("US"));
+        Json ctx = Json::object();
+        ctx.set("client", client);
+        Json body = Json::object();
+        body.set("context", ctx);
+        body.set("continuation", Json(pl.more));
+        HttpOptions o;
+        o.method = "POST";
+        o.body = body.dump();
+        o.headers = h;
+        o.headers.push_back({"Content-Type", "application/json"});
+        o.headers.push_back({"Origin", "https://www.youtube.com"});
+        PlaylistInfo next;
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+            try {
+                HttpResponse r = http_.request("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", o);
+                if (!r.ok()) continue;
+                next = parseYtPlaylistMore(r.body);
+                ok = true;
+            } catch (const std::exception&) {}
+        }
+        if (!ok) { pl.partial = true; break; }
+        pl.items.insert(pl.items.end(), next.items.begin(), next.items.end());
+        pl.more = next.more;
+    }
+    return pl;
 }
 
 PlaylistInfo Net::spPlaylist(const std::string& kind, const std::string& idIn) {

@@ -36,9 +36,18 @@ struct Platform {
     std::function<std::string(const std::string& name)> resource;  // встроенные в .exe файлы (teto.png)
     std::function<void(bool)> setFullscreen;                         // окно без рамки на весь монитор
     std::function<bool()> isFullscreen;
+    std::function<void(bool on)> setGlass;                          // прозрачный фон окна («матовое стекло»)
+    std::function<std::string(const std::string& pngPath)> saveImage;  // картинку в «Изображения»; вернуть, куда; пусто — ошибка
+    std::function<void(int height)> growMini;    // мини-окно не ниже этой высоты (для текста песни)
+    std::function<void(bool on)> setMiniWindow;  // компьютер: маленькое окно поверх всех
+    bool hasTray = false;                        // компьютер: можно прятаться к часам
     std::function<void(int r, int g, int b)> setTitleBarColor;     // заголовок окна в цвет темы
     std::function<std::string(const std::string& defName)> pickSaveAudio;  // куда сохранить песню; пусто — отмена
     std::function<void(const std::string&)> openUrl;                 // открыть ссылку в браузере
+    // выбор папки или диска для песен; done может прийти из любого потока, отмена — done("") или ничего
+    std::function<void(std::function<void(std::string)> done)> pickFolder;
+    std::function<std::vector<std::string>(const std::string& dir)> listFolder;  // только телефон: имена файлов в папке
+    std::function<std::string(const std::string& path, const std::string& kind)> publishFile;  // только телефон
     // yt-dlp (только ПК): песни YouTube Music целиком. Не заданы — используется встроенный способ.
     std::function<AudioBlob(const std::string& videoId, const ProgressFn&, const std::atomic<bool>*)> ytDlpFetch;
     std::function<bool()> hasYtDlp;
@@ -67,7 +76,7 @@ struct AccountState {
     }
 };
 
-enum class ViewKind { Home, Search, Library, Playlist, Clips, Offline, Stats, ForYou, Artist, Album };
+enum class ViewKind { Home, Search, Library, Playlist, Clips, Offline, Stats, ForYou, Artist, Album, History };
 
 struct ImportState {
     bool running = false, done = false;
@@ -173,6 +182,7 @@ public:
 
     void openView(ViewKind v, const std::string& playlistId = "");
     void search(const std::string& text);  // текст или ссылка
+    std::vector<const Track*> baseList() const;     // то же без поиска и сортировки
     std::vector<const Track*> currentList() const;  // что показывается в списке
 
     // ---- воспроизведение ----
@@ -196,6 +206,49 @@ public:
     void setRate(double r);
     void toggleShuffle();
     void cycleLoop();
+    // очередь «Что дальше»
+    void playNext(const Track& t);
+    void addToQueue(const Track& t);
+    void queueRemove(int i);
+    void queueMove(int i, int delta);
+    void queuePlay(int i);
+    void saveRecapImage(const std::string& png);
+    // списки
+    std::string listFilter;            // поиск внутри «Моей музыки», плейлиста, офлайна, фрагментов
+    mutable std::size_t listTotal = 0;  // сколько песен в открытом списке без поиска
+    void removeMany(const std::vector<Track>& tracks);  // из плейлиста, а в остальных списках — удалить
+    int countDuplicates() const;
+    void removeDuplicates();
+    void renamePlaylist(const std::string& id, const std::string& name);
+    void deletePlaylist(const std::string& id);
+    void deleteClip(const std::string& id);
+    std::string undoText() const;  // пусто — отменять нечего или поздно
+    void undoRemove();
+    void movePlaylistTrack(const std::string& playlistId, const std::string& trackId, const std::string& beforeId);
+    void sharePlaylist(const std::string& id);
+    void undoable(const std::function<void()>& op);
+    void discard(const std::string& path);
+    void purgeUndo();
+    struct Removal {
+        struct List { Playlist before; std::vector<std::string> after; std::size_t index = 0; };
+        std::map<std::string, Track> tracks;
+        std::vector<List> lists;
+        std::vector<std::pair<std::string, std::string>> files;  // где лежал и куда отложен
+        double until = 0;
+        int count = 0;
+        bool playlistGone = false;
+    };
+    Removal undo_;
+    bool capturing_ = false;
+    void editTrack(const Track& t, const std::string& title, const std::string& artist);
+    void setTrackCover(const Track& t, const std::string& imagePath);  // пусто — вернуть обычную
+    void addShared(const std::string& text);  // ссылка из «Поделиться»
+    void checkUpdates();
+    void syncCopies(const Track& a);
+    std::string newVersion;                   // номер вышедшей версии; пусто — новых нет
+    double updateAt_ = 8;
+    double shareAt_ = 0;
+    void setPlaylistCover(const std::string& id, const std::string& imagePath);
     void randomSong();
     bool isPlaying() const { return player.playing(); }
     double position() const;  // в шкале фрагмента: от начала «оставленного» отрезка
@@ -224,6 +277,10 @@ public:
     // Сохранить песню обычным файлом (mp3/m4a/…) туда, куда выберет пользователь.
     void exportTrack(const Track& t);
     std::set<std::string> exporting;             // id песен, которые сейчас сохраняются
+    struct FolderSave { bool running = false; int total = 0, done = 0, saved = 0, skipped = 0, failed = 0; };
+    FolderSave folderSave;                        // ход сохранения песен в папку
+    void saveToFolder(const std::vector<const Track*>& list);
+    void cancelFolderSave();
 
     // ---- фрагменты ----
     std::vector<float> peaks;
@@ -273,7 +330,12 @@ private:
 
     void workerLoop();
     void onEnded();
-    void startPlayback(const Track& t, int token);
+    void startPlayback(const Track& t, int token, double fadeSec = 0);
+    void applySound();      // эквалайзер и громкость из настроек
+    void maybeCrossfade();  // пора начинать следующую поверх конца этой
+    double fadeNext_ = 0;
+    std::vector<std::string> queueOrder_;  // порядок до перемешивания
+    std::string soundKey_;
     void finishLoad(const Track& t, int token, const std::string& err);
     void maybePrefetch();
     std::string offlinePath(const Track& t, const std::string& ext) const;
@@ -312,6 +374,8 @@ private:
     std::deque<std::function<void()>> work_;
     std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};
+    std::shared_ptr<std::atomic<bool>> folderCancel_;
+    void copyToFolder(std::vector<std::pair<Track, std::string>> jobs, const std::string& dir);
 
     std::atomic<int> loadToken_{0};
     std::atomic<int> searchToken_{0};

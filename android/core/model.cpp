@@ -45,6 +45,7 @@ Json toJson(const Track& t) {
     o.set("title", t.title);
     putStr(o, "artist", t.artist);
     putStr(o, "cover", t.cover);
+    putStr(o, "ownCover", t.ownCover);
     putStr(o, "url", t.url);
     if (t.dur > 0) o.set("dur", t.dur);
     if (t.set) o.set("set", true);
@@ -76,6 +77,7 @@ Track trackFromJson(const Json& j) {
     t.title = j["title"].asStr();
     t.artist = j["artist"].asStr();
     t.cover = j["cover"].asStr();
+    t.ownCover = j["ownCover"].asStr();
     t.url = j["url"].asStr();
     t.dur = j["dur"].asNum();
     t.set = j["set"].asBool();
@@ -99,6 +101,7 @@ Json toJson(const Playlist& p) {
     Json o = Json::object();
     o.set("id", p.id);
     o.set("name", p.name);
+    if (!p.cover.empty()) o.set("cover", p.cover);
     Json a = Json::array();
     for (const auto& i : p.ids) a.push(i);
     o.set("ids", std::move(a));
@@ -109,6 +112,7 @@ Playlist playlistFromJson(const Json& j) {
     Playlist p;
     p.id = j["id"].asStr();
     p.name = j["name"].asStr();
+    p.cover = j["cover"].asStr();
     for (const auto& i : j["ids"].items()) if (i.isString()) p.ids.push_back(i.str());
     return p;
 }

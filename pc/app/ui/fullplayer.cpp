@@ -55,7 +55,7 @@ void Ui::drawTransport(ImVec2 c, float sc) {
     float k = f.k;
     float rr = r * (1.f + 0.07f * easeOut(k)) * (1.f - 0.08f * f.press);
     // тень снизу и цветное свечение темы при наведении
-    glow(dl, pc + ImVec2(0, rr * 0.18f), rr * 1.55f, IM_COL32(0, 0, 0, 255), 0.45f, 10);
+    glow(dl, pc + ImVec2(0, rr * 0.18f), rr * 1.55f, IM_COL32(0, 0, 0, 255), lightTheme() ? 0.18f : 0.45f, 10);
     if (k > 0.01f) glow(dl, pc, rr * 2.1f, pal_.acc, 0.35f * k * (1.f - 0.5f * f.press), 12);
     if (f.pulse >= 0.f) dl->AddCircle(pc, rr * (1.f + 0.55f * easeOut(f.pulse)), alpha(pal_.acc, 0.6f * (1.f - f.pulse)), 40, 2.f);
     dl->AddCircleFilled(pc, rr, white(0.97f), 48);
@@ -66,9 +66,9 @@ void Ui::drawTransport(ImVec2 c, float sc) {
     if (app_.loading) {
         float a0 = time_ * 5.f;
         dl->PathArcTo(pc, rr * 0.5f, a0, a0 + 4.2f, 20);
-        dl->PathStroke(IM_COL32(14, 12, 22, 255), ImDrawFlags_None, 2.6f);
+        dl->PathStroke(onInk(), ImDrawFlags_None, 2.6f);
     } else {
-        icon(dl, playing ? Icon::Pause : Icon::Play, pc + ImVec2(playing ? 0.f : 1.5f, 0), rr * 0.9f, IM_COL32(14, 12, 22, 255));
+        icon(dl, playing ? Icon::Pause : Icon::Play, pc + ImVec2(playing ? 0.f : 1.5f, 0), rr * 0.9f, onInk());
     }
     if (h.clicked) app_.togglePause();
     if (iconButton("##tNext", dl, ImVec2(c.x + g, c.y), 38.f * sc, Icon::Next, false, "Следующая")) app_.next();
@@ -107,30 +107,30 @@ void Ui::drawDeck(ImVec2 c, float ds) {
     // тумба проигрывателя
     ImVec2 a = c - ImVec2(R + 34, R + 30), b = c + ImVec2(R + 34, R + 30);
     softShadow(dl, a, b, 28.f, 34.f, 0.6f);
-    dl->AddRectFilled(a, b, IM_COL32(22, 20, 30, 255), 28.f);
+    dl->AddRectFilled(a, b, surface(IM_COL32(22, 20, 30, 255)), 28.f);
     dl->AddRectFilled(a, b, alpha(pal_.acc, 0.05f), 28.f);
     dl->AddRect(a, b, white(0.09f), 28.f);
     glow(dl, c, R * 1.15f, pal_.acc, 0.10f + 0.10f * spinSpeed_.v);
 
     // пластинка
     dl->AddCircleFilled(c, R, IM_COL32(10, 9, 14, 255), 96);
-    for (int i = 0; i < 9; ++i) dl->AddCircle(c, R * (0.40f + 0.06f * static_cast<float>(i)), white(i % 2 ? 0.035f : 0.02f), 96);
+    for (int i = 0; i < 9; ++i) dl->AddCircle(c, R * (0.40f + 0.06f * static_cast<float>(i)), snow(i % 2 ? 0.035f : 0.02f), 96);
     // блики на канавках: два вращающихся сектора
     for (int k = 0; k < 2; ++k) {
         float a0 = -0.9f + static_cast<float>(k) * kPi, w = 0.35f;
         dl->PathClear();
         dl->PathLineTo(c);
         dl->PathArcTo(c, R * 0.97f, a0, a0 + w, 12);
-        dl->PathFillConvex(white(0.045f));
+        dl->PathFillConvex(snow(0.045f));
     }
     // центральная этикетка — обложка, вращается вместе с пластинкой
     float lr = R * 0.38f;
     ImTextureID tx = app_.cur ? coverOf(*app_.cur) : 0;
     if (tx) textureCircle(dl, tx, c, lr, spin_, IM_COL32_WHITE, 64);
     else dl->AddCircleFilled(c, lr, u32(hsl(pal_.hue, 0.5f, 0.30f)), 48);
-    dl->AddCircle(c, lr, white(0.15f), 64, 1.5f);
+    dl->AddCircle(c, lr, snow(0.15f), 64, 1.5f);
     dl->AddCircleFilled(c, R * 0.035f, IM_COL32(14, 12, 20, 255), 16);
-    dl->AddCircleFilled(c, R * 0.014f, white(0.4f), 12);
+    dl->AddCircleFilled(c, R * 0.014f, snow(0.4f), 12);
 
     // тонарм: поворачивается из положения «над краем» на дорожку
     ImVec2 piv = c + ImVec2(R + 6, -R + 4);
@@ -139,8 +139,8 @@ void Ui::drawDeck(ImVec2 c, float ds) {
     ImVec2 elbow = rotAround(piv, ImVec2(0, armLen * 0.78f), ang);
     ImVec2 head = rotAround(piv, ImVec2(-armLen * 0.12f, armLen), ang + 0.02f);
     dl->AddCircleFilled(piv, 17.f, IM_COL32(40, 38, 52, 255), 24);
-    dl->AddCircle(piv, 17.f, white(0.15f), 24);
-    dl->AddCircleFilled(piv, 6.f, white(0.5f), 16);
+    dl->AddCircle(piv, 17.f, snow(0.15f), 24);
+    dl->AddCircleFilled(piv, 6.f, snow(0.5f), 16);
     dl->AddLine(piv, elbow, IM_COL32(190, 188, 205, 255), 5.f);
     dl->AddLine(elbow, head, IM_COL32(190, 188, 205, 255), 5.f);
     dl->AddCircleFilled(elbow, 4.f, IM_COL32(120, 118, 140, 255), 12);
@@ -163,6 +163,12 @@ void Ui::drawLyrics(ImVec2 pos, ImVec2 size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const LyricsState& L = app_.ly;
     dl->PushClipRect(pos, pos + size, true);
+    const bool karaoke = setting("karaoke", false) && !L.loading && !L.data.instrumental && !L.data.lines.empty();
+    if (!L.loading && !L.data.lines.empty() &&  // раньше строк: иначе нажатие достанется строке под кнопкой
+        pill("##lyKar", dl, ImVec2(pos.x + size.x - 108, pos.y), ImVec2(104, 30), "Караоке", false, karaoke)) {
+        app_.lib.set("karaoke", Json(!setting("karaoke", false)));
+        app_.touch();
+    }
     auto centered = [&](const std::string& s, float fs, ImU32 col, float y, ImFont* f) {
         ImVec2 ts = measure(f, fs, s, size.x - 40);
         drawText(dl, f, fs, ImVec2(pos.x + (size.x - ts.x) / 2, y), col, s, size.x - 40);
@@ -172,6 +178,8 @@ void Ui::drawLyrics(ImVec2 pos, ImVec2 size) {
         centered("Ищу текст…", 18.f, white(0.55f), pos.y + size.y / 2 - 10, F_.regular);
     } else if (L.data.instrumental) {
         centered("Инструментал", 22.f, white(0.6f), pos.y + size.y / 2 - 12, F_.bold);
+    } else if (karaoke) {
+        drawKaraoke(pos, size);
     } else if (!L.data.lines.empty()) {
         double t = app_.position() + (app_.cur && app_.segment.hasLimit && !app_.segment.preview ? app_.segment.limS : 0.0);
         int cur = app_.lyricLineAt(t);
@@ -219,7 +227,7 @@ void Ui::drawLyrics(ImVec2 pos, ImVec2 size) {
         ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0, 0, 0, 0));
         ImGui::BeginChild("##plainLy", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
         ImGui::PushTextWrapPos(size.x - 40);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 0.82f));
+        ImGui::PushStyleColor(ImGuiCol_Text, white(0.82f));
         ImGui::TextUnformatted(L.data.plain.c_str());
         ImGui::PopStyleColor();
         ImGui::PopTextWrapPos();
@@ -381,17 +389,18 @@ void Ui::drawFull() {
     if (fullFocus_ && modal_ == Modal::None) { ImGui::SetWindowFocus(); fullFocus_ = false; }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // свой фон поверх основного: плотная заливка и два цветных пятна
-    dl->AddRectFilled(ImVec2(0, 0), W_, alpha(pal_.bg, 0.985f));
+    dl->AddRectFilled(ImVec2(0, 0), W_, alpha(pal_.bg, glass_ ? 0.12f : 0.985f));
     if (drawCustomBg(dl)) {  // свой фон и в проигрывателе; поверх него затемнение, чтобы текст читался
         const float dim = std::max(0.35f, std::clamp(static_cast<float>(app_.lib.getNum("bgDim", 0)), 0.f, 0.85f));
         dl->AddRectFilled(ImVec2(0, 0), W_, IM_COL32(0, 0, 0, static_cast<int>(255 * dim)));
-    } else if (setting("blobs", true)) drawBlobs(dl, W_, setting("calm", false) ? 0.f : time_, pal_, 0.38f);
+    } else if (setting("blobs", true)) drawBlobs(dl, W_, setting("calm", false) ? 0.f : time_, pal_, lightTheme() ? 0.10f : 0.38f);
 
     if (!app_.cur) { ImGui::End(); ImGui::PopStyleVar(3); return; }
     const Track& t = *app_.cur;
 
     // верх
     if (iconButton("##fullClose", dl, ImVec2(46, 40), 40.f, Icon::Close, false, "Свернуть (Esc)")) openFull(false);
+    if (iconButton("##fullQueue", dl, ImVec2(W_.x - 46, 40), 40.f, Icon::Queue, false, "Очередь")) openModal(Modal::Queue);
     std::string top = t.clip ? "Фрагмент" : std::string(sourceLabel(t.source));
     ImVec2 ts = measure(F_.bold, 13.f, top);
     drawText(dl, F_.bold, 13.f, ImVec2((W_.x - ts.x) / 2, 30), white(0.55f), top);

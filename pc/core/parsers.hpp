@@ -15,6 +15,8 @@ struct ListItem {
 struct PlaylistInfo {
     std::string name;
     std::vector<ListItem> items;
+    std::string more;      // YouTube: метка следующей порции
+    bool partial = false;  // прочитать весь список не получилось
 };
 
 // ---------- YouTube / Spotify ----------
@@ -52,6 +54,7 @@ std::vector<Track> parseYtmTracks(const std::string& json, const std::string& ar
 YtmAlbumPage parseYtmAlbum(const std::string& json);
 
 PlaylistInfo parseYtPlaylist(const std::string& html);
+PlaylistInfo parseYtPlaylistMore(const std::string& json);  // ответ /youtubei/v1/browse с продолжением
 PlaylistInfo parseSpEmbed(const std::string& html);
 
 // ---------- Audius ----------

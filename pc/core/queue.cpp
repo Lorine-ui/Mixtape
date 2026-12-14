@@ -49,6 +49,62 @@ StepResult step(Queue& q, int dir, bool automatic, const std::function<bool(cons
     return {StepResult::Play, i};
 }
 
+namespace {
+void takeOut(Queue& q, const std::string& id) {
+    for (int i = static_cast<int>(q.ids.size()) - 1; i >= 0; --i)
+        if (i != q.index && q.ids[static_cast<std::size_t>(i)] == id) removeAt(q, i);
+}
+bool isCurrent(const Queue& q, const std::string& id) { return q.current() && *q.current() == id; }
+}  // namespace
+
+void removeAt(Queue& q, int i) {
+    if (i < 0 || i >= static_cast<int>(q.ids.size()) || i == q.index) return;
+    q.ids.erase(q.ids.begin() + i);
+    if (i < q.index) --q.index;
+}
+
+void insertNext(Queue& q, const std::string& id) {
+    if (isCurrent(q, id)) return;
+    takeOut(q, id);
+    q.ids.insert(q.ids.begin() + (q.index + 1), id);
+    q.randomChain = false;
+}
+
+void appendQueue(Queue& q, const std::string& id) {
+    if (isCurrent(q, id)) return;
+    takeOut(q, id);
+    q.ids.push_back(id);
+    q.randomChain = false;
+}
+
+void moveUpcoming(Queue& q, int i, int delta) {
+    const int j = i + delta, n = static_cast<int>(q.ids.size());
+    if (i <= q.index || j <= q.index || i >= n || j >= n || i == j) return;
+    std::swap(q.ids[static_cast<std::size_t>(i)], q.ids[static_cast<std::size_t>(j)]);
+}
+
+void shuffleUpcoming(Queue& q, const std::function<int(int)>& rnd, bool wholeList) {
+    if (wholeList && q.index > 0) {
+        const std::string c = q.ids[static_cast<std::size_t>(q.index)];
+        q.ids.erase(q.ids.begin() + q.index);
+        q.ids.insert(q.ids.begin(), c);
+        q.index = 0;
+    }
+    for (int i = static_cast<int>(q.ids.size()) - 1; i > q.index + 1; --i)
+        std::swap(q.ids[static_cast<std::size_t>(i)], q.ids[static_cast<std::size_t>(q.index + 1 + rnd(i - q.index))]);
+}
+
+void restoreOrder(Queue& q, const std::vector<std::string>& order) {
+    if (!q.current()) return;
+    const std::string c = *q.current();
+    std::vector<std::string> out;
+    auto in = [](const std::vector<std::string>& v, const std::string& s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+    for (const auto& id : order) if (in(q.ids, id) && !in(out, id)) out.push_back(id);
+    for (const auto& id : q.ids) if (!in(out, id)) out.push_back(id);
+    q.ids = std::move(out);
+    q.index = static_cast<int>(std::find(q.ids.begin(), q.ids.end(), c) - q.ids.begin());
+}
+
 Loop cycleLoop(Loop l) { return static_cast<Loop>((static_cast<int>(l) + 1) % 3); }
 
 }  // namespace mx

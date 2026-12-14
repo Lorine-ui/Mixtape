@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "cuts.hpp"
+#include "dsp.hpp"
 
 namespace mx {
 
@@ -16,7 +17,10 @@ public:
 
     bool start(std::string* err);  // открывает звуковое устройство
     // Загружает песню из байтов. Пауза, пока не вызовут play(). ext — подсказка формата (mp3, m4a...).
-    bool load(std::string bytes, const std::string& ext, const Segment& seg, double startSec, std::string* err);
+    // fadeSec > 0 — прежняя песня ещё звучит столько секунд, затихая, пока новая набирает громкость.
+    bool load(std::string bytes, const std::string& ext, const Segment& seg, double startSec, std::string* err, double fadeSec = 0);
+    void setEqualizer(const EqGains& db);
+    void setNormalize(bool on);  // выравнивать громкость разных песен
 
     void play();
     void pause();

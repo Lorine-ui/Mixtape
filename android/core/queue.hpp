@@ -33,6 +33,16 @@ StepResult step(Queue& q, int dir, bool automatic, const std::function<bool(cons
 // Ближайший играбельный трек в направлении dir, либо -1.
 int nextPlayable(const Queue& q, int dir, const std::function<bool(const std::string&)>& playable);
 
+// Правка очереди «Что дальше». Текущую песню эти функции не трогают.
+void insertNext(Queue& q, const std::string& id);
+void appendQueue(Queue& q, const std::string& id);
+void removeAt(Queue& q, int i);
+void moveUpcoming(Queue& q, int i, int delta);  // только среди тех, что после текущей
+// Перемешать то, что впереди; wholeList — поставить текущую первой и перемешать все остальные.
+void shuffleUpcoming(Queue& q, const std::function<int(int)>& rnd, bool wholeList);
+// Вернуть порядок, который был до перемешивания; добавленное после — в конец.
+void restoreOrder(Queue& q, const std::vector<std::string>& order);
+
 Loop cycleLoop(Loop l);
 
 }  // namespace mx

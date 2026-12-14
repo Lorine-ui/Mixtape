@@ -207,7 +207,8 @@ void Textures::release(ImageSet& s) {
 }
 
 ImTextureID Textures::cover(const std::string& url) {
-    if (url.empty() || url.compare(0, 4, "http") != 0) return 0;
+    const bool local = url.compare(0, 5, "file:") == 0;  // своя обложка плейлиста
+    if (url.empty() || (!local && url.compare(0, 4, "http") != 0)) return 0;
     auto it = covers_.find(url);
     if (it != covers_.end()) { it->second.used = tick_; return it->second.id; }
     if (inflight_ >= 6) return 0;  // подождём: не загружаем всё сразу
@@ -215,7 +216,7 @@ ImTextureID Textures::cover(const std::string& url) {
     Entry& e = covers_[url];
     e.loading = true;
     e.used = tick_;
-    app_.fetchUrl(url, [this, url](std::string body) {
+    auto use = [this, url](std::string body) {
         if (body.empty()) { --inflight_; covers_[url].failed = true; covers_[url].loading = false; return; }
         app_.async([this, url, body = std::move(body)] {
             auto d = std::make_shared<Decoded>();
@@ -228,7 +229,14 @@ ImTextureID Textures::cover(const std::string& url) {
                 en.id = gfx_.create(d->rgba.data(), d->w, d->h);
             });
         });
-    });
+    };
+    if (local) {
+        std::string body;
+        readFile(url.substr(5), body);
+        use(std::move(body));
+    } else {
+        app_.fetchUrl(url, use);
+    }
     return 0;
 }
 

@@ -1,4 +1,5 @@
 // Окна поверх приложения: настройки, перенос плейлиста, новый плейлист, «в плейлист», свой текст, пасхалка, подтверждение.
+#include "version.hpp"
 #include <algorithm>
 #include <functional>
 #include <cctype>
@@ -48,7 +49,7 @@ void Ui::drawModal() {
     const bool wasFirst = modalFirst_;
     if (wasFirst) ImGui::SetWindowFocus();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(0, 0), W_, IM_COL32(0, 0, 0, static_cast<int>(165 * a)));
+    dl->AddRectFilled(ImVec2(0, 0), W_, IM_COL32(0, 0, 0, static_cast<int>((lightTheme() ? 90 : 165) * a)));
 
     float w = std::min(modal_ == Modal::Settings ? 920.f : 560.f, W_.x - 32.f);
     float h = 0;
@@ -62,6 +63,10 @@ void Ui::drawModal() {
         case Modal::TapSync: h = 520; break;
         case Modal::Teto: h = 420; break;
         case Modal::Confirm: h = 210; break;
+        case Modal::Queue: h = 620; break;
+        case Modal::Rename: h = 210; break;
+        case Modal::EditTrack: h = 420; break;
+        case Modal::Recap: h = 700; break;
         case Modal::Welcome: h = welcomeStep_ == 0 && welcomeLang_ ? 540.f : 580.f; break;
         case Modal::Profile: {  // высота зависит от числа рядов рамок: на узком экране их больше
             const int cols = std::max(1, static_cast<int>((w - 56.f - 14.f + 8.f) / 74.f));  // 14 — место под полосу прокрутки
@@ -74,7 +79,7 @@ void Ui::drawModal() {
     ImVec2 o((W_.x - w) / 2, (W_.y - h) / 2 + (1.f - a) * 24.f);
     // клик по затемнению закрывает окно (кроме окон с вводом, чтобы не потерять текст)
     softShadow(dl, o, o + ImVec2(w, h), 28.f, 40.f, 0.7f);
-    dl->AddRectFilled(o, o + ImVec2(w, h), IM_COL32(20, 18, 30, 255), 28.f);
+    dl->AddRectFilled(o, o + ImVec2(w, h), surface(IM_COL32(20, 18, 30, 255)), 28.f);
     dl->AddRectFilled(o, o + ImVec2(w, h), alpha(pal_.acc, 0.04f), 28.f);
     dl->AddRect(o, o + ImVec2(w, h), white(0.10f), 28.f);
     ImVec2 mp = ImGui::GetIO().MousePos;
@@ -93,6 +98,10 @@ void Ui::drawModal() {
         case Modal::TapSync: modalTap(o, sz); break;
         case Modal::Teto: modalTeto(o, sz); break;
         case Modal::Confirm: modalConfirm(o, sz); break;
+        case Modal::Queue: modalQueue(o, sz); break;
+        case Modal::Rename: modalRename(o, sz); break;
+        case Modal::EditTrack: modalEditTrack(o, sz); break;
+        case Modal::Recap: modalRecap(o, sz); break;
         case Modal::Profile: modalProfile(o, sz); break;
         case Modal::Welcome: modalWelcome(o, sz); break;
         default: break;
@@ -203,15 +212,19 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
             Fx f = fx(h);
             float k = f.k;
             bool on = cur == th.id;
-            ImU32 col = std::string(th.id) == "dynamic" ? pal_.acc : u32(hsl(thHue, std::max(0.15f, th.sat), 0.62f));
+            ImU32 col = std::string(th.id) == "dynamic" ? u32(hsl(268.f, 0.92f, 0.72f)) : u32(th.accL >= 0.f ? hsl(thHue, th.sat, th.accL) : hsl(thHue, std::max(0.15f, th.sat), 0.62f));
             cy -= calm() ? 0.f : 2.f * k * (1.f - f.press);
             if (on || k > 0.01f) glowRect(cd, ImVec2(cx, cy), ImVec2(cx + cw, cy + 54), radius(14.f), 8.f, col, on ? 0.22f : 0.14f * k, 2.f);
+            const bool curLight = lightTheme();  // плитка рисуется в тонах своей темы
+            const bool curDarkOnAcc = theme().accL < 0.f || theme().accL > 0.5f;
+            setTone(th.light, curDarkOnAcc);
             cd->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + 54), u32(ImVec4(thBg.x + 0.03f, thBg.y + 0.03f, thBg.z + 0.03f, 1.f)), radius(14.f));
             if (th.deco >= 2) {  // уменьшенный узор прямо на плитке
                 cd->PushClipRect(ImVec2(cx, cy), ImVec2(cx + cw, cy + 54), true);
                 Palette tp = pal_;
                 tp.hue = thHue;
                 tp.sat = th.sat;
+                tp.bgV = thBg;
                 int v0 = cd->VtxBuffer.Size;
                 drawDeco(cd, ImVec2(cw * 2.f, 108.f), 0.f, tp, th.deco);
                 for (int vi = v0; vi < cd->VtxBuffer.Size; ++vi) {  // сжимаем вдвое и ставим на плитку
@@ -231,6 +244,7 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
             if (on) icon(cd, Icon::Check, ImVec2(cx + cw - 16, cy + 18), 14.f, col);
             cd->AddRect(ImVec2(cx, cy), ImVec2(cx + cw, cy + 54), on ? col : white(0.08f + 0.12f * k), radius(14.f), ImDrawFlags_None, on ? 2.f : 1.f);
             drawText(cd, F_.bold, 12.f, ImVec2(cx + 10, cy + 33), white(0.85f), ellipsize(F_.bold, 12.f, th.name, cw - 16));
+            setTone(curLight, curDarkOnAcc);
             if (h.clicked) set("theme", Json(std::string(th.id)));
             ImGui::PopID();
         }
@@ -271,6 +285,14 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
             SliderOut so2 = slide("Точный оттенок", "Любой цвет по кругу", "##tintS", hv0,
                                   tv >= 0 ? std::to_string(static_cast<int>(tv)) + "°" : std::string("тема"));
             if (so2.active) set(key.c_str(), Json(static_cast<double>(so2.value) * 359.0));
+        }
+        if (app_.platform.setGlass) {
+            const bool def = themeById(cur).accL >= 0.f;
+            if (toggle("Прозрачный фон", "Сквозь приложение видно, что позади, как через матовое стекло", "glass", def)) {
+                float ga = std::clamp(static_cast<float>(app_.lib.getNum("glassAlpha", 0.4)), 0.05f, 0.9f);
+                SliderOut so = slide("Плотность фона", "Меньше — прозрачнее", "##glassA", (ga - 0.05f) / 0.85f, pct(ga));
+                if (so.active) set("glassAlpha", Json(0.05 + 0.85 * static_cast<double>(so.value)));
+            }
         }
         {
             int lv = std::clamp(static_cast<int>(app_.lib.getNum("bgLevel", 1)), 0, 2);
@@ -391,6 +413,11 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         if (sv >= 0) set("startView", Json(std::string(sv == 1 ? "library" : "home")));
         toggle("Искать при наборе", "Не нужно нажимать Enter: поиск начнётся сам через мгновение", "liveSearch", true);
         toggle("Подсказки при наведении", "Пояснения к кнопкам", "tips", true);
+        toggle("Сообщать о новых версиях", "Mixtape раз в день спрашивает GitHub, не вышла ли новая", "updates", true);
+        if (!app_.newVersion.empty() && app_.platform.openUrl) {
+            if (pill("##updGet", cd, ImVec2(x, y), ImVec2(w, 40), "Скачать новую версию " + app_.newVersion, true)) app_.platform.openUrl(kReleasePage);
+            y += 52;
+        }
         toggle("Спокойный режим", "Без движения фона и анимаций — меньше нагрузка", "calm", false);
         bool fs = app_.platform.isFullscreen && app_.platform.isFullscreen();
         label("На весь экран", "То же, что F11 или Alt+Enter", 50);
@@ -401,10 +428,44 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         int ds = seg("Вид проигрывателя", "Что показывать на весь экран", "##deck", {"Пластинка", "Обложка"},
                      app_.lib.getStr("deckStyle", "vinyl") == "cover" ? 1 : 0);
         if (ds >= 0) set("deckStyle", Json(std::string(ds == 1 ? "cover" : "vinyl")));
+        if (app_.platform.hasTray)
+            toggle("Прятать к часам при закрытии", "Крестик не выключает музыку: выход — правой кнопкой по значку", "tray", true);
         toggle("Скачивать при добавлении", "Песни из «Моей музыки» сразу сохраняются для офлайна", "autoOff", false);
         toggle("Случайная песня — по вашему вкусу", "Похожее на «Мою музыку» и то, что вы слушаете чаще всего. Выключено — случайный жанр", "tasteRandom", true);
         if (app_.platform.hasDiscord)
             toggle("Показывать в Discord", "Что вы слушаете и на какой минуте. Нужен запущенный Discord на компьютере", "discord", true);
+
+        head("ЗВУК");
+        toggle("Одинаковая громкость", "Тихие песни громче, громкие тише", "normalize", true);
+        {
+            const int eqv = std::clamp(static_cast<int>(app_.lib.getNum("eqPreset", 0)), 0, 4);
+            const int r = seg("Эквалайзер", "Бас, вокал, верхние частоты", "##eq", {"Выкл", "Бас", "Вокал", "Рок", "Свой"}, eqv);
+            if (r >= 0 && r != eqv) {
+                if (r == 4) {  // «Свой» начинается с того, что звучало
+                    const EqGains g = eqPreset(eqv);
+                    if (eqv != 0) for (int i = 0; i < kEqBands; ++i) set(("eq" + std::to_string(i)).c_str(), Json(static_cast<double>(g[static_cast<std::size_t>(i)])));
+                }
+                set("eqPreset", Json(static_cast<double>(r)));
+            }
+            if (eqv == 4) {
+                static const char* const bands[] = {"60 Гц — бас", "230 Гц", "910 Гц — голос", "3,6 кГц", "14 кГц — верха"};
+                for (int i = 0; i < kEqBands; ++i) {
+                    const std::string key = "eq" + std::to_string(i);
+                    const float v = static_cast<float>(app_.lib.getNum(key.c_str(), 0));
+                    char val[16];
+                    std::snprintf(val, sizeof val, "%+d", static_cast<int>(std::lround(v)));
+                    SliderOut so = slide(bands[i], "", ("##" + key).c_str(), (v + 12.f) / 24.f, val);
+                    if (so.active) set(key.c_str(), Json(static_cast<double>(std::lround(so.value * 24.f - 12.f))));
+                }
+            }
+            if (toggle("Плавный переход", "Конец песни и начало следующей накладываются", "xfadeOn", false)) {
+                static const int secs[] = {2, 4, 8};
+                const int xf = static_cast<int>(app_.lib.getNum("xfade", 4));
+                const int xi = xf == 2 ? 0 : xf == 8 ? 2 : 1;
+                const int rx = seg("Длина перехода", nullptr, "##xf", {"2 с", "4 с", "8 с"}, xi);
+                if (rx >= 0 && (rx != xi || xf <= 0)) set("xfade", Json(static_cast<double>(secs[rx])));
+            }
+        }
 
         head("ТАЙМЕР СНА");
         bool on = app_.sleepAt > 0 || app_.sleepAtEnd;
@@ -512,6 +573,20 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         if (pill("##bkL", cd, ImVec2(x + bw + 10, y), ImVec2(pillWidth("Загрузить копию", true), 40), "Загрузить копию", false, false, &kLoad))
             app_.loadBackup();
         y += 60;
+        if (app_.platform.pickFolder) {
+            head("ПЕСНИ В ПАПКУ ИЛИ НА ДИСК");
+            const char* about = "Выберите папку, диск или флешку — туда лягут сами файлы песен с понятными названиями.";
+            drawText(cd, F_.regular, 13.f, ImVec2(x, y), white(0.55f), about, w);
+            y += measure(F_.regular, 13.f, about, w).y + 12.f;
+            static const Icon kDir = Icon::Save;
+            const bool busy = app_.folderSave.running;
+            const std::string lb = busy ? "Остановить сохранение" : "Выбрать папку или диск";
+            if (pill("##toDirSet", cd, ImVec2(x, y), ImVec2(pillWidth(lb, true), 40), lb, !busy, false, &kDir)) {
+                if (busy) app_.cancelFolderSave();
+                else app_.saveToFolder(app_.lib.list([](const Track& t) { return !t.clip; }));
+            }
+            y += 60;
+        }
         head("ГДЕ ВСЁ ЛЕЖИТ");
         drawText(cd, F_.regular, 13.f, ImVec2(x, y), white(0.7f), app_.dataDir, w);
         y += 28;
@@ -535,10 +610,10 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         label("Вернуть вид по умолчанию", "Тема, шрифт, масштаб, плотность, углы, Тето и прочее. Музыка не тронется.", 130);
         if (pill("##reset", cd, ImVec2(x + w - 130, y + 6), ImVec2(130, 36), "Сбросить")) {
             confirm("Вернуть все настройки вида по умолчанию?", [this] {
-                static const std::pair<const char*, double> nums[] = {{"hue", 268}, {"panelAlpha", 0.6}, {"corners", 1}, {"uiScale", 1},
+                static const std::pair<const char*, double> nums[] = {{"hue", 268}, {"panelAlpha", 0.6}, {"glassAlpha", 0.4}, {"xfade", 4}, {"eqPreset", 0}, {"corners", 1}, {"uiScale", 1},
                                                                       {"density", 1}, {"tetoScale", 1}, {"bgLevel", 1}, {"bgDim", 0}, {"textSize", 1.12}};
                 static const std::pair<const char*, bool> flags[] = {{"blobs", true}, {"pattern", true}, {"calm", false}, {"rowNums", false},
-                                                                     {"badges", true}, {"tips", true}, {"liveSearch", true}};
+                                                                     {"badges", true}, {"tips", true}, {"liveSearch", true}, {"xfadeOn", false}};
                 for (auto& kv : nums) app_.lib.set(kv.first, Json(kv.second));
                 for (auto& kv : flags) app_.lib.set(kv.first, Json(kv.second));
                 app_.lib.set("theme", Json(std::string("dynamic")));
@@ -621,6 +696,9 @@ void Ui::modalImport(ImVec2 o, ImVec2 sz) {
     if (pill("##iT0", dl, ImVec2(x, y), ImVec2(130, 34), "По ссылке", false, importTab_ == 0)) importTab_ = 0;
     if (pill("##iT1", dl, ImVec2(x + 138, y), ImVec2(130, 34), "Списком", false, importTab_ == 1)) importTab_ = 1;
     y += 52;
+    if (!app_.imp.running && !app_.imp.done) {
+        if (pill("##iFile", dl, ImVec2(x, o.y + sz.y - 60), ImVec2(std::min(w, 300.f), 38), "Открыть плейлист из файла")) { closeModal(); app_.loadBackup(); }
+    }
     const ImportState& s = app_.imp;
     if (s.running || s.done) {
         drawText(dl, F_.bold, 16.f, ImVec2(x, y), white(0.95f), s.name.empty() ? "Перенос" : s.name);
@@ -674,6 +752,10 @@ void Ui::modalNewPlaylist(ImVec2 o, ImVec2 sz) {
     bool ok = pill("##plOk", dl, ImVec2(x, o.y + 140), ImVec2(150, 42), "Создать", true);
     if ((ok || enter) && !trim(newPlName_).empty()) {
         std::string id = app_.newPlaylist(trim(newPlName_));
+        for (const Track& t : pickMany_) app_.addToPlaylist(id, t);
+        pickMany_.clear();
+        selecting_ = false;
+        sel_.clear();
         newPlName_.clear();
         closeModal();
         app_.openView(ViewKind::Playlist, id);
@@ -684,9 +766,18 @@ void Ui::modalAddToPlaylist(ImVec2 o, ImVec2 sz) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float x = o.x + 28, w = sz.x - 56, y = o.y + 24;
     drawText(dl, F_.bold, 24.f, ImVec2(x, y), white(0.98f), "Добавить в плейлист");
-    drawText(dl, F_.regular, 13.f, ImVec2(x, y + 36), white(0.55f), ellipsize(F_.regular, 13.f, pickTrack_.title, w - 40));
-    y += 74;
+    drawText(dl, F_.regular, 13.f, ImVec2(x, y + 36), white(0.55f), pickMany_.size() > 1 ? "Выбрано песен: " + std::to_string(pickMany_.size()) : ellipsize(F_.regular, 13.f, pickTrack_.title, w - 40));
+    y += 66;
+    if (pickMany_.size() <= 1) {
+        const float half = (w - 8) / 2;
+        if (pill("##apNext", dl, ImVec2(x, y), ImVec2(half, 40), "Играть следующей")) { app_.playNext(pickTrack_); closeModal(); return; }
+        if (pill("##apQueue", dl, ImVec2(x + half + 8, y), ImVec2(half, 40), "В конец очереди")) { app_.addToQueue(pickTrack_); closeModal(); return; }
+        y += 48;
+        if (pill("##apEdit", dl, ImVec2(x, y), ImVec2(w, 40), "Изменить название и обложку")) { openEditTrack(pickTrack_); return; }
+        y += 48;
+    }
     if (pill("##apNew", dl, ImVec2(x, y), ImVec2(w, 40), "+  Новый плейлист", true)) {
+        if (pickMany_.empty()) pickMany_ = {pickTrack_};
         newPlName_.clear();
         openModal(Modal::NewPlaylist);
         return;
@@ -699,6 +790,7 @@ void Ui::modalAddToPlaylist(ImVec2 o, ImVec2 sz) {
     int i = 0;
     for (auto& p : app_.lib.playlists) {
         bool has = std::find(p.ids.begin(), p.ids.end(), pickTrack_.id) != p.ids.end();
+        for (const Track& t : pickMany_) has = has && std::find(p.ids.begin(), p.ids.end(), t.id) != p.ids.end();
         ImGui::PushID(i++);
         Hit h = hit("##apRow", ImVec2(x, cy), ImVec2(w, 46));
         Fx f = fx(h);
@@ -709,7 +801,12 @@ void Ui::modalAddToPlaylist(ImVec2 o, ImVec2 sz) {
         drawText(cd, F_.bold, 15.f, ImVec2(x + 16, cy + 13), white(0.95f), ellipsize(F_.bold, 15.f, p.name, w - 120));
         drawText(cd, F_.regular, 12.5f, ImVec2(x + w - 90, cy + 15), has ? alpha(pal_.acc, 0.9f) : white(0.45f), has ? "уже тут" : songsCount(p.ids.size()));
         if (h.clicked && !has) {
-            app_.addToPlaylist(p.id, pickTrack_);
+            if (pickMany_.empty()) app_.addToPlaylist(p.id, pickTrack_);
+            else {
+                for (const Track& t : pickMany_) app_.addToPlaylist(p.id, t);
+                selecting_ = false;
+                sel_.clear();
+            }
             app_.toast("Добавлено в «" + p.name + "»");
             closeModal();
         }
@@ -927,7 +1024,7 @@ void Ui::modalAccount(ImVec2 o, ImVec2 sz) {
         glow(dl, ImVec2(b0.x + 200.f, b1.y), 110.f, pal_.acc2, 0.25f, 18);
         dl->PopClipRect();
         ImVec2 c(x + 58, y + 64);
-        dl->AddCircleFilled(c, 50.f, IM_COL32(20, 18, 30, 255), 48);  // отделяем аватарку от полосы
+        dl->AddCircleFilled(c, 50.f, surface(IM_COL32(20, 18, 30, 255)), 48);  // отделяем аватарку от полосы
         drawAvatar(dl, c, 44.f);
         float tx = x + 122, tw = w - 122;
         drawText(dl, F_.bold, 21.f, ImVec2(tx, y + 72), white(0.98f), ellipsize(F_.bold, 21.f, ac.name(), tw));
@@ -1046,7 +1143,7 @@ void Ui::drawAvatarOf(ImDrawList* dl, ImVec2 c, float r, ImTextureID tex, const 
         std::string init = initialOf(name);
         float fs = r * 0.95f;
         ImVec2 is = measure(F_.bold, fs, init);
-        drawText(dl, F_.bold, fs, c - is * 0.5f, IM_COL32(14, 10, 20, 235), init);
+        drawText(dl, F_.bold, fs, c - is * 0.5f, onAcc(0.92f), init);
     }
     drawFrame(dl, c, r, frame, col);
 }
@@ -1102,7 +1199,7 @@ void Ui::modalProfile(ImVec2 o, ImVec2 sz) {
         dl->AddCircleFilled(c, 48.f, IM_COL32(0, 0, 0, static_cast<int>(150 * (avatarBusy_ ? 1.f : k))), 48);
         const char* t = avatarBusy_ ? "…" : "Сменить";
         ImVec2 ts = measure(F_.bold, 14.f, t);
-        drawText(dl, F_.bold, 14.f, c - ts * 0.5f, white(avatarBusy_ ? 1.f : k), t);
+        drawText(dl, F_.bold, 14.f, c - ts * 0.5f, snow(avatarBusy_ ? 1.f : k), t);
     }
     if (ah.clicked) pickAvatar();
     float tx = x + 126, tw = w - 126;

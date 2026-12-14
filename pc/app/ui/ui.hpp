@@ -3,6 +3,7 @@
 // фрагменты), modals.cpp (настройки, перенос, плейлисты, пасхалка).
 #pragma once
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -12,14 +13,16 @@
 
 namespace mx::ui {
 
-enum class Modal { None, Settings, Import, NewPlaylist, AddToPlaylist, OwnLyrics, TapSync, Teto, Confirm, Account, Profile, Welcome };
+enum class Modal { None, Settings, Import, NewPlaylist, AddToPlaylist, OwnLyrics, TapSync, Teto, Confirm, Account, Profile, Welcome, Queue, Recap, Rename, EditTrack };
 
 struct ThemeDef {
     const char* id;
     const char* name;
     float hue, sat;
     int r, g, b;  // цвет фона
-    int deco = 0;  // узор на фоне: 0 — нет, 1 — волны, 2 — рваная бумага, 3 — полутон в углах, 4 — прожектор из точек
+    int deco = 0;  // узор на фоне: 0 — нет, 1 — волны, 2 — рваная бумага, 3 — полутон в углах, 4 — прожектор из точек, 5 — глянец
+    bool light = false;  // светлая тема: тёмный текст, белые панели
+    float accL = -1.f;   // яркость цвета кнопок (−1 — обычная); у одноцветных тем почти чёрный или белый
 };
 
 const ThemeDef& themeById(const std::string& id);
@@ -33,6 +36,9 @@ public:
     void setFonts(const Fonts& fonts);            // после пересборки атласа (выбрали другой шрифт)
     void frame(float dt, ImVec2 display);         // между NewFrame() и Render()
     void onFilesDropped(const std::vector<std::string>& paths);
+    // карточка «Итоги месяца»: окно отдаёт точки прямоугольника, программа — пиксели
+    bool takeCapture(ImVec4& rect);
+    void captured(std::vector<unsigned char> rgba, int w, int h);
 
 private:
     // ----- примитивы (ui.cpp) -----
@@ -62,7 +68,7 @@ private:
     float radius(float r) const { return r * radK_; }           // скругление углов из настроек
     void readPrefs();                                           // раз в кадр: настройки вида из библиотеки
     int segmented(const char* id, ImDrawList* dl, ImVec2 pos, float h, const std::vector<std::string>& opts, int cur, float* outW = nullptr);
-    ImTextureID coverOf(const Track& t) { return tex_.cover(t.cover); }
+    ImTextureID coverOf(const Track& t) { return tex_.cover(t.ownCover.empty() ? t.cover : "file:" + t.ownCover); }
     void drawCover(ImDrawList* dl, const Track& t, ImVec2 p, float size, float rounding);
     float hueOf(const std::string& s) const;
     // Заголовок и подпись под ним, по центру midY с учётом настоящей высоты текста (она зависит от размера текста).
@@ -79,6 +85,7 @@ private:
 
     // ----- каркас -----
     void drawRoot();
+    void touchScroll() {}  // прокрутка пальцем нужна только на телефоне
     void drawSidebar(ImVec2 pos, ImVec2 size);
     void drawTopBar(ImVec2 pos, float w);
     void drawMini();
@@ -111,6 +118,7 @@ private:
     void drawDeck(ImVec2 center, float ds);
     void drawLyrics(ImVec2 pos, ImVec2 size);
     void drawFragment(ImVec2 pos, ImVec2 size);
+    void drawKaraoke(ImVec2 pos, ImVec2 size);
     void drawProgress(ImVec2 pos, float w, bool big);
     void drawTransport(ImVec2 center, float scale);
     void openFull(bool open);
@@ -126,6 +134,34 @@ private:
     void modalTap(ImVec2 origin, ImVec2 size);
     void modalTeto(ImVec2 origin, ImVec2 size);
     void modalConfirm(ImVec2 origin, ImVec2 size);
+    void modalQueue(ImVec2 origin, ImVec2 size);
+    void modalRecap(ImVec2 origin, ImVec2 size);
+    // списки (lists.cpp)
+    void listTools(float w, float& y, const std::vector<const Track*>& shown);
+    void selectRow(const Track& t, ImVec2 pos, float w);
+    void drawSelectionBar();
+    void modalRename(ImVec2 origin, ImVec2 size);
+    void drawUndoBar();
+    void reorderRow(const Track& t, ImVec2 pos, float w, const std::string& firstId);
+    void reorderDrag(const std::vector<const Track*>& list, ImVec2 origin, float w);
+    bool reorder_ = false;             // режим «Порядок» в плейлисте
+    std::string dragId_, dragTitle_;   // какую песню тянут
+    void openEditTrack(const Track& t);
+    void modalEditTrack(ImVec2 origin, ImVec2 size);
+    std::string editTitle_, editArtist_;
+    void setMiniWindow(bool on);
+    void drawMiniWindow();
+    void miniLyrics(const Track& t, ImVec2 pos, ImVec2 size);
+    float miniScroll_ = 0;
+    bool selecting_ = false, miniWin_ = false;
+    std::set<std::string> sel_;       // отмеченные песни
+    std::string selKey_, renameBuf_;
+    std::vector<Track> pickMany_;     // что добавляем в плейлист, если песен несколько
+    ImVec2 listMin_{}, listSize_{};   // где нарисована правая часть со списком
+    float listPad_ = 28.f;             // поля списка по краям
+    bool wantCapture_ = false;
+    ImVec4 capture_{};
+    int recapBack_ = 0;  // на сколько месяцев назад смотрим
     void modalWelcome(ImVec2 origin, ImVec2 size);
     void modalProfile(ImVec2 origin, ImVec2 size);
     // профиль: аватарка (картинка или первая буква на цвете профиля) с рамкой; r — радиус
@@ -141,7 +177,7 @@ private:
     // перекраска темы: свой оттенок (tint_<id>) и глубина фона (bgLevel)
     float themeHue(const ThemeDef& th) const;
     ImVec4 themeBg(const ThemeDef& th) const;
-    static bool themeTintable(const std::string& id) { return id != "dynamic" && id != "custom" && id != "mono"; }
+    static bool themeTintable(const std::string& id) { return id != "dynamic" && id != "custom" && id != "mono" && themeById(id).accL < 0.f; }
     void confirm(const std::string& text, std::function<void()> yes);
 
     // ----- состояние -----
@@ -151,6 +187,8 @@ private:
     float time_ = 0, dt_ = 0;
     ImVec2 W_{1280, 800};
     Palette pal_;
+    bool glass_ = false, glassSet_ = false;  // прозрачный фон включён; сказано ли об этом окну
+    float glassA_ = 0.4f;                    // плотность фона поверх «стекла»
     Anim tetoA_, fullA_, miniA_, modalA_, spinSpeed_, armA_;
     float spin_ = 0, lyScroll_ = 0;
     // настройки вида (читаются в readPrefs)

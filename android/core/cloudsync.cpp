@@ -9,7 +9,7 @@
 namespace mx {
 
 bool isDeviceSetting(const std::string& key) {
-    static const std::set<std::string> kDevice = {"fullscreen", "uiScale", "textSize", "vol"};
+    static const std::set<std::string> kDevice = {"fullscreen", "uiScale", "textSize", "vol", "miniW", "miniH"};
     return kDevice.count(key) != 0;
 }
 
@@ -19,10 +19,12 @@ Json cloudPayload(const Library& lib) {
         if (it->second.source == "local") { it = c.tracks.erase(it); continue; }  // файл есть только на этом устройстве
         it->second.off = false;
         it->second.offSize = 0;
+        it->second.ownCover.clear();
         ++it;
     }
     for (auto& p : c.playlists)
         p.ids.erase(std::remove_if(p.ids.begin(), p.ids.end(), [&](const std::string& id) { return !c.has(id); }), p.ids.end());
+    for (auto& p : c.playlists) p.cover.clear();
     Json s = Json::object();
     for (std::size_t i = 0; i < lib.settings.keys().size(); ++i)
         if (!isDeviceSetting(lib.settings.keys()[i])) s.set(lib.settings.keys()[i], lib.settings.items()[i]);
@@ -41,6 +43,7 @@ bool applyCloud(Library& lib, const Json& cloud, bool merge) {
             Track t = kv.second;
             t.off = false;
             t.offSize = 0;
+            t.ownCover.clear();
             lib.tracks[t.id] = t;
         }
         for (auto& cp : c.playlists) {
@@ -64,7 +67,8 @@ bool applyCloud(Library& lib, const Json& cloud, bool merge) {
     for (auto& kv : c.tracks) {
         if (kv.second.source == "local") continue;
         Track t = kv.second;
-        if (const Track* old = lib.find(t.id)) { t.off = old->off; t.offSize = old->offSize; }  // офлайн-копия на этом устройстве
+        t.ownCover.clear();
+        if (const Track* old = lib.find(t.id)) { t.off = old->off; t.offSize = old->offSize; t.ownCover = old->ownCover; }  // копии на этом устройстве
         else { t.off = false; t.offSize = 0; }
         tracks[t.id] = t;
     }
@@ -75,6 +79,7 @@ bool applyCloud(Library& lib, const Json& cloud, bool merge) {
     for (auto& p : playlists) {
         const Playlist* old = nullptr;
         for (auto& lp : lib.playlists) if (lp.id == p.id) old = &lp;
+        p.cover = old ? old->cover : std::string();
         if (!old) continue;
         for (auto& id : old->ids) {
             auto it = tracks.find(id);

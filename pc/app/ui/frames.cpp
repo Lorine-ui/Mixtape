@@ -186,7 +186,7 @@ void roseWreath(ImDrawList* dl, ImVec2 c, float r, float th, float t, ImU32 bloo
 
 // «Вихрь»: пучок небрежных штрихов, кружащих с разной скоростью.
 void scribble(ImDrawList* dl, ImVec2 c, float r, float th, float t, ImU32 acc) {
-    const ImU32 cols[5] = {white(0.95f), white(0.4f), acc, alpha(acc, 0.55f), IM_COL32(196, 190, 214, 170)};
+    const ImU32 cols[5] = {snow(0.95f), snow(0.4f), acc, alpha(acc, 0.55f), IM_COL32(196, 190, 214, 170)};
     for (int i = 0; i < 30; ++i) {
         const float dir = i % 5 == 0 ? -1.f : 1.f;
         const float a0 = noise(i, 50) * kTau + t * dir * (0.25f + 0.55f * noise(i, 51));
@@ -265,7 +265,7 @@ void Ui::drawFrame(ImDrawList* dl, ImVec2 c, float r, int fr, ImU32 col) {
     const ImU32 gold = IM_COL32(255, 200, 70, 255);
     switch (fr) {
         case 1: dl->AddCircle(c, R, col, 48, th); break;
-        case 2: dl->AddCircle(c, R, white(0.9f), 48, th); break;
+        case 2: dl->AddCircle(c, R, snow(0.9f), 48, th); break;
         case 3:
             dl->AddCircle(c, R, col, 48, th);
             dl->AddCircle(c, R + th * 2.6f, alpha(col, 0.55f), 56, th * 0.8f);
@@ -301,7 +301,7 @@ void Ui::drawFrame(ImDrawList* dl, ImVec2 c, float r, int fr, ImU32 col) {
             for (int i = 0; i < 4; ++i) {
                 const float a = t * 0.8f + static_cast<float>(i) * kTau / 4.f;
                 const float tw = calm() ? 1.f : 0.75f + 0.25f * std::sin(t * 3.f + static_cast<float>(i) * 1.7f);
-                sparkle(dl, ImVec2(c.x + std::cos(a) * (R + th), c.y + std::sin(a) * (R + th)), r * 0.2f * tw, white(0.95f));
+                sparkle(dl, ImVec2(c.x + std::cos(a) * (R + th), c.y + std::sin(a) * (R + th)), r * 0.2f * tw, snow(0.95f));
             }
             break;
         case 8: {
@@ -309,7 +309,7 @@ void Ui::drawFrame(ImDrawList* dl, ImVec2 c, float r, int fr, ImU32 col) {
             for (int i = 6; i >= 0; --i) {
                 const float a = t * 1.6f - static_cast<float>(i) * 0.16f;
                 dl->AddCircleFilled(ImVec2(c.x + std::cos(a) * R, c.y + std::sin(a) * R), th * (1.9f - 0.2f * static_cast<float>(i)),
-                                    i == 0 ? white(0.97f) : alpha(col, 0.75f - 0.1f * static_cast<float>(i)), 12);
+                                    i == 0 ? snow(0.97f) : alpha(col, 0.75f - 0.1f * static_cast<float>(i)), 12);
             }
             break;
         }
@@ -334,7 +334,7 @@ void Ui::drawFrame(ImDrawList* dl, ImVec2 c, float r, int fr, ImU32 col) {
         case 17: rays(dl, c, r, th, t); break;
         case 18:
             vine(dl, c, r + th * 1.3f, th * 1.1f, 7, t * 0.5f, std::max(1.3f, th * 0.9f), r * 0.24f, col, 60);
-            vine(dl, c, r + th * 1.3f, th * 1.1f, 5, 2.f - t * 0.35f, std::max(1.f, th * 0.65f), r * 0.19f, white(0.82f), 70);
+            vine(dl, c, r + th * 1.3f, th * 1.1f, 5, 2.f - t * 0.35f, std::max(1.f, th * 0.65f), r * 0.19f, snow(0.82f), 70);
             break;
         default: break;
     }

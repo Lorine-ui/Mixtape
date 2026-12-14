@@ -40,6 +40,7 @@ struct Loaded : ISource {
     ma_decoder dec{};
     bool decOk = false;
     std::unique_ptr<Mixer> mixer;
+    float loud = 1.f;  // поправка громкости этой песни
 
     ~Loaded() override {
         if (decOk) ma_decoder_uninit(&dec);
@@ -92,6 +93,29 @@ struct Player::Impl {
     std::atomic<bool> ended{false}, has{false};
     float volume = 0.8f;
     double rate = 1;
+    EqGains eq{};
+    bool normalize = true;
+    // уходящая песня при плавном переходе
+    std::unique_ptr<Loaded> old;
+    uint64_t fadePos = 0, fadeLen = 0;
+    float mixBuf[2048];
+
+    void applyEffects(Loaded& t) { t.mixer->setEffects(eq, normalize ? t.loud : 1.f); }
+
+    // накладываем прежнюю песню на новую: одна затихает, другая набирает (без провала по громкости)
+    void crossfade(float* o, ma_uint32 frames) {
+        for (ma_uint32 at = 0; at < frames && fadePos < fadeLen;) {
+            const ma_uint32 n = std::min<ma_uint32>(frames - at, 1024);
+            old->mixer->render(mixBuf, n);
+            for (ma_uint32 i = 0; i < n; ++i) {
+                const float x = std::min(1.f, static_cast<float>(fadePos) / static_cast<float>(fadeLen));
+                const float in = std::sin(x * 1.5707963f), out = std::cos(x * 1.5707963f);
+                for (int ch = 0; ch < 2; ++ch) o[(at + i) * 2 + ch] = softLimit(o[(at + i) * 2 + ch] * in + mixBuf[i * 2 + ch] * out);
+                ++fadePos;
+            }
+            at += n;
+        }
+    }
 
     static void callback(ma_device* dev, void* out, const void*, ma_uint32 frames) {
         auto* d = static_cast<Impl*>(dev->pUserData);
@@ -106,6 +130,7 @@ struct Player::Impl {
             return;
         }
         d->cur->mixer->render(o, frames);
+        if (d->old && d->fadePos < d->fadeLen) d->crossfade(o, frames);  // память освободится при следующей загрузке
         d->pos = d->cur->mixer->position();
         if (d->cur->mixer->ended()) d->ended = true;
     }
@@ -137,18 +162,37 @@ bool Player::start(std::string* err) {
     return true;
 }
 
-bool Player::load(std::string bytes, const std::string& ext, const Segment& seg, double startSec, std::string* err) {
+bool Player::load(std::string bytes, const std::string& ext, const Segment& seg, double startSec, std::string* err, double fadeSec) {
     auto t = std::make_unique<Loaded>();
     t->bytes = std::move(bytes);
     t->ext = ext;
     if (!openDecoder(*t, ext, err)) return false;
+    {   // замеряем громкость всей песни (мы в рабочем потоке), потом возвращаемся в начало
+        Loudness loud;
+        std::vector<float> chunk(8192);
+        for (;;) {
+            ma_uint64 got = 0;
+            ma_decoder_read_pcm_frames(&t->dec, chunk.data(), chunk.size() / 2, &got);
+            if (got == 0) break;
+            loud.add(chunk.data(), static_cast<std::size_t>(got) * 2);
+        }
+        t->loud = loud.gain();
+        ma_decoder_seek_to_pcm_frame(&t->dec, 0);
+    }
     t->mixer = std::make_unique<Mixer>(*t, kRate);
     t->mixer->setSegment(seg);
     t->mixer->setVolume(d_->volume);
     t->mixer->setRate(d_->rate);
     t->mixer->seek(startSec);
     std::lock_guard<std::mutex> lk(d_->mu);
+    d_->old.reset();
+    if (fadeSec > 0 && d_->cur && d_->playing.load() && !d_->cur->mixer->ended()) {
+        d_->old = std::move(d_->cur);
+        d_->fadePos = 0;
+        d_->fadeLen = static_cast<uint64_t>(fadeSec * kRate);
+    }
     d_->cur = std::move(t);
+    d_->applyEffects(*d_->cur);
     d_->dur = d_->cur->mixer->duration();
     d_->pos = startSec;
     d_->ended = false;
@@ -171,9 +215,22 @@ bool Player::ended() const { return d_->ended.load(); }
 double Player::position() const { return d_->pos.load(); }
 double Player::duration() const { return d_->dur.load(); }
 
+void Player::setEqualizer(const EqGains& db) {
+    std::lock_guard<std::mutex> lk(d_->mu);
+    d_->eq = db;
+    if (d_->cur) d_->applyEffects(*d_->cur);
+}
+
+void Player::setNormalize(bool on) {
+    std::lock_guard<std::mutex> lk(d_->mu);
+    d_->normalize = on;
+    if (d_->cur) d_->applyEffects(*d_->cur);
+}
+
 void Player::seek(double sec) {
     std::lock_guard<std::mutex> lk(d_->mu);
     if (!d_->cur) return;
+    d_->old.reset();
     d_->cur->mixer->seek(sec);
     d_->pos = d_->cur->mixer->position();
     d_->ended = false;

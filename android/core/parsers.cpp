@@ -338,13 +338,67 @@ YtmAlbumPage parseYtmAlbum(const std::string& body) {
     return a;
 }
 
-PlaylistInfo parseYtPlaylist(const std::string& html) {
-    Json d = ytData(html);
-    PlaylistInfo pl;
+// Песни плейлиста: YouTube отдаёт их то в старом виде (playlistVideoRenderer), то в новом (lockupViewModel).
+static std::vector<ListItem> ytPlaylistItems(const Json& d) {
+    std::vector<ListItem> out;
     std::vector<const Json*> found;
     walk(d, "playlistVideoRenderer", found);
     for (const Json* v : found)
-        if (v->isObject() && v->has("videoId")) pl.items.push_back(ytVideo(*v));
+        if (v->isObject() && v->has("videoId")) out.push_back(ytVideo(*v));
+    found.clear();
+    walk(d, "lockupViewModel", found);
+    for (const Json* v : found) {
+        if ((*v)["contentType"].asStr() != "LOCKUP_CONTENT_TYPE_VIDEO") continue;
+        const Json& meta = (*v)["metadata"]["lockupMetadataViewModel"];
+        ListItem o;
+        o.vid = (*v)["contentId"].asStr();
+        o.title = meta["title"]["content"].asStr();
+        const auto& rows = meta["metadata"]["contentMetadataViewModel"]["metadataRows"].items();
+        if (!rows.empty()) {
+            const auto& parts = rows.front()["metadataParts"].items();
+            if (!parts.empty()) o.artist = stripTopic(parts.front()["text"]["content"].asStr());
+        }
+        if (o.vid.empty() || o.title.empty() || o.title == "[Deleted video]" || o.title == "[Private video]") continue;
+        o.cover = "https://i.ytimg.com/vi/" + o.vid + "/hqdefault.jpg";
+        out.push_back(std::move(o));
+    }
+    return out;
+}
+
+// Метка следующей порции (пусто — это конец списка)
+static std::string ytNextPage(const Json& d) {
+    for (const char* holder : {"continuationItemRenderer", "continuationItemViewModel"}) {
+        std::vector<const Json*> items;
+        walk(d, holder, items);
+        for (const Json* it : items) {
+            std::vector<const Json*> cmds;
+            walk(*it, "continuationCommand", cmds);
+            for (const Json* c : cmds) {
+                std::string token = (*c)["innertubeCommand"]["continuationCommand"]["token"].asStr();
+                if (token.empty()) token = (*c)["token"].asStr();
+                if (!token.empty()) return token;
+            }
+        }
+    }
+    return {};
+}
+
+PlaylistInfo parseYtPlaylistMore(const std::string& body) {
+    Json d;
+    if (!Json::tryParse(body, d) || !d.isObject()) throw std::runtime_error("YouTube изменил страницу, не удалось прочитать");
+    // в ответе бывает и копия первой страницы: берём только добавленное
+    const Json& add = d["onResponseReceivedActions"];
+    PlaylistInfo pl;
+    pl.items = ytPlaylistItems(add);
+    pl.more = ytNextPage(add);
+    return pl;
+}
+
+PlaylistInfo parseYtPlaylist(const std::string& html) {
+    Json d = ytData(html);
+    PlaylistInfo pl;
+    pl.items = ytPlaylistItems(d);
+    pl.more = ytNextPage(d);
     const Json* head = walkFirst(d, "playlistHeaderRenderer");
     if (head) pl.name = txt((*head)["title"]);
     if (pl.name.empty()) pl.name = d["metadata"]["playlistMetadataRenderer"]["title"].asStr();

@@ -12,6 +12,7 @@
 #include <dxgi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <wininet.h>
 
 #include <algorithm>
@@ -26,7 +27,10 @@
 #include <string>
 #include <vector>
 
+#include <filesystem>
+
 #include "app.hpp"
+#include "i18n.hpp"
 #include "discord_config.hpp"
 #include "discord_win32.hpp"
 #include "ui/imgui_inc.hpp"  // до backends: включает операторы ImVec2
@@ -140,17 +144,84 @@ Dx g_dx;
 mx::App* g_app = nullptr;
 mx::ui::Ui* g_ui = nullptr;
 bool g_minimized = false;
+bool g_mini = false, g_hidden = false;  // мини-окно; спрятано к часам
+bool g_sizing = false;                  // окно сейчас тянут или двигают мышью
+std::function<void()> g_render;         // нарисовать кадр, пока Windows держит основной цикл
 
 // ---------- заголовок окна в цвет приложения (вместо белой полосы Windows) ----------
 // Windows 10 20H1+: тёмный режим заголовка; Windows 11: ещё и точный цвет фона, текста и рамки.
 // Значения атрибутов заданы числами: в старых SDK этих констант нет. На старых системах вызовы просто не срабатывают.
+bool g_glass = false;  // прозрачный фон окна
+
+// «Матовое стекло»: рамка растягивается на всё окно, и Windows показывает позади него размытый рабочий стол.
+void setGlass(HWND hwnd, bool on) {
+    g_glass = on;
+    const MARGINS m = on ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(hwnd, &m);
+    const int backdrop = on ? 3 : 1;  // DWMSBT_TRANSIENTWINDOW (акрил) или DWMSBT_NONE
+    if (FAILED(DwmSetWindowAttribute(hwnd, 38 /*DWMWA_SYSTEMBACKDROP_TYPE*/, &backdrop, sizeof backdrop))) {
+        // Windows 10: размытия нет, но окно всё равно становится прозрачным
+        HRGN none = CreateRectRgn(0, 0, -1, -1);
+        DWM_BLURBEHIND bb{DWM_BB_ENABLE | DWM_BB_BLURREGION, on ? TRUE : FALSE, none, FALSE};
+        DwmEnableBlurBehindWindow(hwnd, &bb);
+        DeleteObject(none);
+    }
+}
+
 void setTitleBarColor(HWND hwnd, int r, int g, int b) {
-    const BOOL dark = TRUE;
+    const bool light = r + g + b > 384;
+    const BOOL dark = light ? FALSE : TRUE;
     DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof dark);
-    const COLORREF caption = RGB(r, g, b), text = RGB(235, 232, 245), border = RGB(r + (255 - r) / 8, g + (255 - g) / 8, b + (255 - b) / 8);
+    // на стекле заголовок не красим — он такой же прозрачный, как и окно
+    const COLORREF caption = g_glass ? 0xFFFFFFFFu /*DWMWA_COLOR_DEFAULT*/ : RGB(r, g, b);
+    const COLORREF text = light ? RGB(24, 22, 30) : RGB(235, 232, 245);
+    const COLORREF border = RGB(r + (255 - r) / 8, g + (255 - g) / 8, b + (255 - b) / 8);
     DwmSetWindowAttribute(hwnd, 35 /*DWMWA_CAPTION_COLOR*/, &caption, sizeof caption);
     DwmSetWindowAttribute(hwnd, 36 /*DWMWA_TEXT_COLOR*/, &text, sizeof text);
     DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof border);
+}
+
+// Кусок готового кадра (в пикселях) — для картинки «Итоги месяца».
+void grab(ImVec4 r) {
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(g_dx.sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)))) return;
+    D3D11_TEXTURE2D_DESC d{};
+    back->GetDesc(&d);
+    const UINT x0 = static_cast<UINT>(std::max(0.f, r.x)), y0 = static_cast<UINT>(std::max(0.f, r.y));
+    const UINT x1 = std::min(d.Width, static_cast<UINT>(std::max(0.f, r.z))), y1 = std::min(d.Height, static_cast<UINT>(std::max(0.f, r.w)));
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    d.MiscFlags = 0;
+    ID3D11Texture2D* st = nullptr;
+    if (x1 > x0 && y1 > y0 && SUCCEEDED(g_dx.dev->CreateTexture2D(&d, nullptr, &st))) {
+        g_dx.ctx->CopyResource(st, back);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (SUCCEEDED(g_dx.ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+            const int w = static_cast<int>(x1 - x0), h = static_cast<int>(y1 - y0);
+            std::vector<unsigned char> px(static_cast<std::size_t>(w) * h * 4);
+            for (int y = 0; y < h; ++y)
+                std::memcpy(&px[static_cast<std::size_t>(y) * w * 4], static_cast<const unsigned char*>(m.pData) + (y0 + y) * m.RowPitch + x0 * 4, static_cast<std::size_t>(w) * 4);
+            g_dx.ctx->Unmap(st, 0);
+            g_ui->captured(std::move(px), w, h);
+        }
+        st->Release();
+    }
+    back->Release();
+}
+
+// Картинку — в «Изображения\\Mixtape».
+std::string saveImage(const std::string& path) {
+    PWSTR dir = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &dir))) return {};
+    const std::filesystem::path out = std::filesystem::path(dir) / L"Mixtape";
+    CoTaskMemFree(dir);
+    std::error_code ec;
+    std::filesystem::create_directories(out, ec);
+    const std::filesystem::path src = std::filesystem::u8path(path);
+    const std::filesystem::path dst = out / src.filename();
+    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+    return ec ? std::string() : dst.u8string();
 }
 
 // ---------- полноэкранный режим: окно без рамки поверх всего монитора ----------
@@ -158,6 +229,7 @@ bool g_fullscreen = false;
 WINDOWPLACEMENT g_prevPlacement{sizeof(WINDOWPLACEMENT)};
 
 void setFullscreen(HWND hwnd, bool on) {
+    if (on && g_mini) return;  // мини-окно на весь экран не разворачиваем
     if (on == g_fullscreen) return;
     DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
     if (on) {
@@ -504,17 +576,154 @@ void updateDiscord(mx::DiscordPresence* d, mx::App& app, PresenceTracker& st) {
     st.lastSend = now;
 }
 
+// ---------- мини-окно поверх всех ----------
+WINDOWPLACEMENT g_beforeMini{sizeof(WINDOWPLACEMENT)};
+
+void setMiniWindow(HWND hwnd, bool on) {
+    if (on == g_mini) return;
+    if (on) {
+        setFullscreen(hwnd, false);
+        GetWindowPlacement(hwnd, &g_beforeMini);
+        if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        g_mini = true;
+        const float s = g_app ? std::clamp(static_cast<float>(g_app->lib.getNum("uiScale", 1.0)), 0.75f, 2.f) : 1.f;
+        const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)) & ~WS_MAXIMIZEBOX;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        const double mw = g_app ? std::clamp(g_app->lib.getNum("miniW", 380), 300.0, 1200.0) : 380.0;
+        const double mh = g_app ? std::clamp(g_app->lib.getNum("miniH", 330), 150.0, 1200.0) : 330.0;
+        RECT r{0, 0, static_cast<LONG>(mw * s), static_cast<LONG>(mh * s)}, work{};
+        AdjustWindowRect(&r, style, FALSE);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        const int w = r.right - r.left, h = r.bottom - r.top;
+        SetWindowPos(hwnd, HWND_TOPMOST, work.right - w - 16, work.bottom - h - 16, w, h, SWP_FRAMECHANGED);
+    } else {
+        g_mini = false;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_MAXIMIZEBOX);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        SetWindowPlacement(hwnd, &g_beforeMini);
+    }
+}
+
+float miniScale() { return g_app ? std::clamp(static_cast<float>(g_app->lib.getNum("uiScale", 1.0)), 0.75f, 2.f) : 1.f; }
+
+// сделать мини-окно не ниже высоты (в точках), оставив на месте нижний край
+void growMini(HWND hwnd, int height) {
+    if (!g_mini || IsIconic(hwnd)) return;
+    RECT win{}, client{};
+    GetWindowRect(hwnd, &win);
+    GetClientRect(hwnd, &client);
+    const int add = static_cast<int>(height * miniScale()) - client.bottom;
+    if (add <= 0) return;
+    const int top = std::max(0L, win.top - add);
+    SetWindowPos(hwnd, nullptr, win.left, top, win.right - win.left, win.bottom - win.top + add, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// ---------- значок возле часов ----------
+constexpr UINT kTrayMsg = WM_APP + 1, kShowMsg = WM_APP + 2;
+
+NOTIFYICONDATAW trayData(HWND hwnd) {
+    NOTIFYICONDATAW n{};
+    n.cbSize = sizeof n;
+    n.hWnd = hwnd;
+    n.uID = 1;
+    return n;
+}
+
+bool addTray(HWND hwnd, bool hint) {
+    NOTIFYICONDATAW n = trayData(hwnd);
+    n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    n.uCallbackMessage = kTrayMsg;
+    n.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    lstrcpynW(n.szTip, L"Mixtape", 128);
+    if (!Shell_NotifyIconW(NIM_ADD, &n)) return false;
+    static bool told = false;
+    if (hint && !told) {
+        told = true;
+        n.uFlags = NIF_INFO;
+        lstrcpynW(n.szInfoTitle, L"Mixtape", 64);
+        lstrcpynW(n.szInfo, toWide(mx::ui::tr("Музыка играет здесь. Выход — правой кнопкой по значку.")).c_str(), 256);
+        Shell_NotifyIconW(NIM_MODIFY, &n);
+    }
+    return true;
+}
+
+void removeTray(HWND hwnd) {
+    NOTIFYICONDATAW n = trayData(hwnd);
+    Shell_NotifyIconW(NIM_DELETE, &n);
+}
+
+void showAgain(HWND hwnd) {
+    if (g_hidden) { g_hidden = false; removeTray(hwnd); ShowWindow(hwnd, SW_SHOW); }
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+}
+
+[[noreturn]] void quitApp(HWND hwnd) {
+    removeTray(hwnd);
+    ShowWindow(hwnd, SW_HIDE);  // окно исчезает сразу, пока сохраняется библиотека
+    if (g_app) g_app->shutdown();
+    std::_Exit(0);  // фоновые потоки закрываются вместе с процессом
+}
+
+void trayMenu(HWND hwnd) {
+    HMENU m = CreatePopupMenu();
+    auto item = [&](UINT id, const char* text) { AppendMenuW(m, MF_STRING, id, toWide(mx::ui::tr(text)).c_str()); };
+    item(1, "Открыть Mixtape");
+    item(2, "Пауза / пуск");
+    item(3, "Следующая");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    item(4, "Выход");
+    POINT p;
+    GetCursorPos(&p);
+    SetForegroundWindow(hwnd);
+    const int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, nullptr);
+    DestroyMenu(m);
+    if (cmd == 1) showAgain(hwnd);
+    else if (cmd == 2 && g_app) g_app->media(mx::App::Media::PlayPause);
+    else if (cmd == 3 && g_app) g_app->media(mx::App::Media::Next);
+    else if (cmd == 4) quitApp(hwnd);
+}
+
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // проводник перезапустился — значок у часов пропал, ставим заново
+    static const UINT taskbarBack = RegisterWindowMessageW(L"TaskbarCreated");
+    if (msg == taskbarBack && g_hidden) addTray(hwnd, false);
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
     switch (msg) {
         case WM_SIZE:
             g_minimized = wp == SIZE_MINIMIZED;
             if (wp != SIZE_MINIMIZED) g_dx.resize(LOWORD(lp), HIWORD(lp));
+            if (g_sizing && g_render) g_render();  // содержимое перестраивается прямо во время растягивания
+            return 0;
+        case WM_ENTERSIZEMOVE:
+            g_sizing = true;
+            SetTimer(hwnd, 1, 30, nullptr);
+            return 0;
+        case WM_EXITSIZEMOVE:
+            g_sizing = false;
+            KillTimer(hwnd, 1);
+            if (g_mini && g_app) {  // запоминаем размер мини-окна
+                RECT c{};
+                GetClientRect(hwnd, &c);
+                g_app->lib.set("miniW", mx::Json(static_cast<double>(c.right) / miniScale()));
+                g_app->lib.set("miniH", mx::Json(static_cast<double>(c.bottom) / miniScale()));
+                g_app->touch();
+            }
+            return 0;
+        case WM_TIMER:
+            if (wp == 1 && g_sizing && g_render) g_render();
             return 0;
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
-            mm->ptMinTrackSize.x = 760;
-            mm->ptMinTrackSize.y = 520;
+            if (g_mini) {
+                RECT r{0, 0, static_cast<LONG>(300 * miniScale()), static_cast<LONG>(150 * miniScale())};
+                AdjustWindowRect(&r, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE);
+                mm->ptMinTrackSize.x = r.right - r.left;
+                mm->ptMinTrackSize.y = r.bottom - r.top;
+            } else {
+                mm->ptMinTrackSize.x = 760;
+                mm->ptMinTrackSize.y = 520;
+            }
             return 0;
         }
         case WM_SYSCOMMAND:
@@ -553,9 +762,22 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_CLOSE:
-            ShowWindow(hwnd, SW_HIDE);  // окно исчезает сразу, пока сохраняется библиотека
-            if (g_app) g_app->shutdown();
-            std::_Exit(0);  // фоновые потоки закрываются вместе с процессом
+            if (g_app && g_app->lib.getBool("tray", true) && addTray(hwnd, true)) {
+                g_hidden = true;
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+            quitApp(hwnd);
+        case WM_ENDSESSION:  // выключают компьютер: успеть сохраниться
+            if (wp && g_app) g_app->shutdown();
+            return 0;
+        case kTrayMsg:
+            if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK) showAgain(hwnd);
+            else if (LOWORD(lp) == WM_RBUTTONUP) trayMenu(hwnd);
+            return 0;
+        case kShowMsg:  // Mixtape запустили ещё раз — показываем уже открытый
+            showAgain(hwnd);
+            return 0;
         default: break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -602,6 +824,17 @@ std::string readFontFile(HINSTANCE inst, const std::string& dataDir, mx::ui::Fon
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    // одна копия на одну папку данных: спрятанный к часам Mixtape при новом запуске просто показывается
+    const std::wstring once = L"Local\\Mixtape-" + std::to_wstring(std::hash<std::string>{}(appDataDir()));
+    CreateMutexW(nullptr, FALSE, once.c_str());
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (HWND other = FindWindowW(L"MixtapeWindow", nullptr)) {
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(other, kShowMsg, 0, 0);
+            return 0;
+        }
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof wc;
@@ -683,6 +916,32 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         auto r = pickFiles(hwnd, false, L"Песня\0*.mp3;*.m4a;*.flac;*.ogg;*.wav;*.aac\0Все файлы\0*.*\0", true, toWide(def));
         return r.empty() ? std::string() : r[0];
     };
+    pf.pickFolder = [hwnd](std::function<void(std::string)> done) {
+        static std::atomic<bool> open{false};
+        if (open.exchange(true)) return;
+        std::thread([hwnd, done] {
+            std::string out;
+            if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+                IFileOpenDialog* dlg = nullptr;
+                if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+                    DWORD o = 0;
+                    dlg->GetOptions(&o);
+                    dlg->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+                    IShellItem* item = nullptr;
+                    if (SUCCEEDED(dlg->Show(hwnd)) && SUCCEEDED(dlg->GetResult(&item))) {
+                        PWSTR path = nullptr;
+                        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) out = toUtf8(path);
+                        CoTaskMemFree(path);
+                        item->Release();
+                    }
+                    dlg->Release();
+                }
+                CoUninitialize();
+            }
+            open = false;
+            done(out);
+        }).detach();
+    };
     pf.openUrl = [](const std::string& url) {
         ShellExecuteW(nullptr, L"open", toWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     };
@@ -727,6 +986,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     pf.setFullscreen = [hwnd](bool on) { setFullscreen(hwnd, on); };
     pf.isFullscreen = [] { return g_fullscreen; };
     pf.setTitleBarColor = [hwnd](int r, int g, int b) { setTitleBarColor(hwnd, r, g, b); };
+    pf.setGlass = [hwnd](bool on) { setGlass(hwnd, on); };
+    pf.saveImage = [](const std::string& p) { return saveImage(p); };
+    pf.setMiniWindow = [hwnd](bool on) { setMiniWindow(hwnd, on); };
+    pf.growMini = [hwnd](int h) { growMini(hwnd, h); };
+    pf.hasTray = true;
     setTitleBarColor(hwnd, 9, 8, 14);  // сразу тёмный, ещё до первого кадра — без белой вспышки
 
     pf.hasDiscord = mx::kDiscordAppId[0] != '\0';
@@ -766,31 +1030,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     auto last = std::chrono::steady_clock::now();
     std::wstring lastTitle;
-    bool running = true;
-    while (running) {
-        MSG m;
-        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-            if (m.message == WM_QUIT) running = false;
-        }
-        if (!running) break;
-
-        // название окна = что играет (видно и на панели задач)
-        std::wstring title = app.cur ? toWide(app.cur->artist.empty() ? app.cur->title : app.cur->artist + " — " + app.cur->title) : L"Mixtape";
-        if (title != lastTitle) { SetWindowTextW(hwnd, title.c_str()); lastTitle = title; }
-
+    // один кадр интерфейса; вызывается из основного цикла и во время растягивания окна
+    bool drawing = false;
+    auto renderFrame = [&] {
+        if (drawing) return;
+        drawing = true;
         auto now = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(now - last).count();
         last = now;
 
-        if (g_minimized) {
-            // свёрнуто: рисовать нечего, но музыка, очередь и таймеры продолжают работать
-            app.frame();
-            updateDiscord(discord.get(), app, presence);
-            Sleep(40);
-            continue;
-        }
         // Масштаб интерфейса: интерфейс видит экран в s раз меньше (и мышь в тех же единицах),
         // а готовые вершины растягиваются обратно. Так крупнее/мельче становится всё сразу.
         const float s = std::clamp(static_cast<float>(app.lib.getNum("uiScale", 1.0)), 0.75f, 2.f);
@@ -822,12 +1070,42 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             }
             dd->DisplaySize = ImVec2(dd->DisplaySize.x * s, dd->DisplaySize.y * s);
         }
-        const float clear[4] = {0.03f, 0.03f, 0.05f, 1.f};
+        const float clear[4] = {g_glass ? 0.f : 0.03f, g_glass ? 0.f : 0.03f, g_glass ? 0.f : 0.05f, g_glass ? 0.f : 1.f};
         g_dx.ctx->OMSetRenderTargets(1, &g_dx.rtv, nullptr);
         g_dx.ctx->ClearRenderTargetView(g_dx.rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        ImVec4 shot;
+        if (g_ui && g_ui->takeCapture(shot)) grab(ImVec4(shot.x * s, shot.y * s, shot.z * s, shot.w * s));
         g_dx.sc->Present(1, 0);
+        drawing = false;
+    };
+    g_render = renderFrame;
+
+    bool running = true;
+    while (running) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+            if (m.message == WM_QUIT) running = false;
+        }
+        if (!running) break;
+
+        // название окна = что играет (видно и на панели задач)
+        std::wstring title = app.cur ? toWide(app.cur->artist.empty() ? app.cur->title : app.cur->artist + " — " + app.cur->title) : L"Mixtape";
+        if (title != lastTitle) { SetWindowTextW(hwnd, title.c_str()); lastTitle = title; }
+
+        if (g_minimized || g_hidden) {
+            // свёрнуто: рисовать нечего, но музыка, очередь и таймеры продолжают работать
+            last = std::chrono::steady_clock::now();
+            app.frame();
+            updateDiscord(discord.get(), app, presence);
+            Sleep(40);
+            continue;
+        }
+        renderFrame();
     }
+    g_render = nullptr;
     discord.reset();
     app.shutdown();
     std::_Exit(0);

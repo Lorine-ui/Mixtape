@@ -1,4 +1,6 @@
 // Тесты ядра: без сети и без звука. Запуск: ctest или ./mxtests
+#include "dupes.hpp"
+#include "version.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -47,6 +49,81 @@ static Track mkTrack(const std::string& src, const std::string& ref, const std::
 }
 
 int main() {
+    run("недавно слушали: засчитывается после десяти секунд, новое сверху", [] {
+        ListenStats st;
+        Track a = Track::make("audius", "1");
+        double s = 0;
+        for (int i = 0; i < 9; ++i) st.add(a, 1.0, "2026-12-14", s);
+        CHECK(st.recent(5).empty());
+        st.add(a, 1.0, "2026-12-14", s);
+        CHECK(st.recent(5).size() == 1u);
+        ListenStats copy;
+        copy.fromJson(st.toJson());
+        CHECK(copy.recent(5).size() == 1u);
+    });
+    run("версии: 1.10 новее 1.9, буква v не мешает", [] {
+        CHECK(newerVersion("v1.4", "1.3"));
+        CHECK(newerVersion("1.10", "1.9"));
+        CHECK(!newerVersion("v1.3.0", "1.3"));
+        CHECK(!newerVersion("v1.2", "1.3"));
+    });
+    run("повторы: одинаковые название и исполнитель, скачанная остаётся", [] {
+        Track a = Track::make("audius", "1"), b = Track::make("youtube", "2"), c = Track::make("youtube", "3"), d = Track::make("audius", "4");
+        a.title = "Song"; a.artist = "Band"; a.dur = 200;
+        b.title = "SONG "; b.artist = "band"; b.dur = 203; b.off = true;
+        c.title = "Song"; c.artist = "Band"; c.dur = 300;  // другая версия
+        d.title = "Другая"; d.artist = "Band";
+        auto r = findDuplicates({&a, &b, &c, &d});
+        CHECK(r.size() == 1u);
+        CHECK(r[0].first == a.id && r[0].second == b.id);
+    });
+    run("youtube: новая разметка плейлиста и продолжение", [] {
+        const std::string body = R"({"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[
+          {"lockupViewModel":{"contentId":"abc","contentType":"LOCKUP_CONTENT_TYPE_VIDEO","metadata":{"lockupMetadataViewModel":{"title":{"content":"Song"},
+            "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"Band - Topic"}}]}]}}}}}},
+          {"continuationItemViewModel":{"continuationCommand":{"innertubeCommand":{"continuationCommand":{"token":"NEXT"}}}}}]}}]})";
+        PlaylistInfo p = parseYtPlaylistMore(body);
+        CHECK(p.items.size() == 1u);
+        CHECK(p.items[0].vid == "abc" && p.items[0].title == "Song" && p.items[0].artist == "Band");
+        CHECK(p.more == "NEXT");
+    });
+    run("очередь: следующей, перемещение, удаление, перемешивание", [] {
+        Queue q;
+        q.set({"a", "b", "c", "d"}, "b");
+        insertNext(q, "d");
+        CHECK(q.ids == std::vector<std::string>({"a", "b", "d", "c"}));
+        moveUpcoming(q, 3, -1);
+        CHECK(q.ids == std::vector<std::string>({"a", "b", "c", "d"}));
+        moveUpcoming(q, 2, -1);  // выше текущей нельзя
+        CHECK(q.ids[1] == "b");
+        removeAt(q, 0);
+        CHECK(q.index == 0 && q.ids.size() == 3u);
+        removeAt(q, 0);  // текущую не убираем
+        CHECK(q.ids.size() == 3u);
+        appendQueue(q, "a");
+        const auto order = q.ids;
+        shuffleUpcoming(q, [](int) { return 0; }, true);
+        CHECK(q.ids[0] == "b" && q.index == 0);
+        restoreOrder(q, order);
+        CHECK(q.ids == order);
+    });
+    run("статистика по месяцам переживает сохранение", [] {
+        ListenStats s;
+        Track t = Track::make("audius", "m1");
+        t.title = "T";
+        t.artist = "A";
+        double ses = 0;
+        for (int i = 0; i < 8; ++i) s.add(t, 5, "2026-11-30", ses);
+        ses = 0;
+        for (int i = 0; i < 2; ++i) s.add(t, 5, "2026-12-01", ses);
+        ListenStats r;
+        r.fromJson(s.toJson());
+        CHECK(r.months().size() == 2u);
+        CHECK(r.monthSec("2026-11") == 40.0);
+        CHECK(r.monthTop("2026-11", 5).size() == 1u && r.monthTop("2026-11", 5)[0].plays == 1);
+        CHECK(r.monthTop("2026-12", 5)[0].plays == 0);
+        CHECK(r.monthArtists("2026-12", 1)[0].name == "A");
+    });
     run("json: разбор и запись", [] {
         Json j = Json::parse(R"({"a":[1,2.5,"x\u0416\n"],"b":{"c":true,"d":null},"e":-3e2})");
         CHECK(j["a"].isArray());
