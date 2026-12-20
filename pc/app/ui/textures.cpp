@@ -188,6 +188,27 @@ bool decodeBackground(const std::string& bytes, Decoded& d) {
 
 }  // namespace
 
+// Обложка, усреднённая до 24x24: при растяжении получается плавное размытие без шейдеров.
+static void tiny24(const Decoded& d, std::vector<unsigned char>& out) {
+    const int N = 24;
+    if (d.w < 2 || d.h < 2 || d.rgba.size() < static_cast<std::size_t>(d.w) * static_cast<std::size_t>(d.h) * 4u) return;
+    out.assign(static_cast<std::size_t>(N * N * 4), 255);
+    for (int y = 0; y < N; ++y)
+        for (int x = 0; x < N; ++x) {
+            const int x0 = x * d.w / N, x1 = std::max(x0 + 1, (x + 1) * d.w / N), y0 = y * d.h / N, y1 = std::max(y0 + 1, (y + 1) * d.h / N);
+            const int sx = std::max(1, (x1 - x0) / 6), sy = std::max(1, (y1 - y0) / 6);
+            long r = 0, g = 0, b = 0, n = 0;
+            for (int yy = y0; yy < y1 && yy < d.h; yy += sy)
+                for (int xx = x0; xx < x1 && xx < d.w; xx += sx) {
+                    const unsigned char* px = &d.rgba[(static_cast<std::size_t>(yy) * static_cast<std::size_t>(d.w) + static_cast<std::size_t>(xx)) * 4u];
+                    r += px[0]; g += px[1]; b += px[2]; ++n;
+                }
+            if (n == 0) continue;
+            unsigned char* o = &out[static_cast<std::size_t>(y * N + x) * 4u];
+            o[0] = static_cast<unsigned char>(r / n); o[1] = static_cast<unsigned char>(g / n); o[2] = static_cast<unsigned char>(b / n);
+        }
+}
+
 // Кадры фона, которые ещё предстоит отправить в видеопамять.
 struct Textures::BgJob {
     Decoded d;
@@ -195,7 +216,7 @@ struct Textures::BgJob {
 };
 
 Textures::~Textures() {
-    for (auto& kv : covers_) if (kv.second.id) gfx_.destroy(kv.second.id);
+    for (auto& kv : covers_) { if (kv.second.id) gfx_.destroy(kv.second.id); if (kv.second.blur) gfx_.destroy(kv.second.blur); }
     release(teto_);
     release(bg_);
     if (avatar_) gfx_.destroy(avatar_);
@@ -221,12 +242,36 @@ ImTextureID Textures::cover(const std::string& url) {
         app_.async([this, url, body = std::move(body)] {
             auto d = std::make_shared<Decoded>();
             bool ok = decode(body, false, *d);
-            app_.post([this, url, d, ok] {
+            auto sm = std::make_shared<std::vector<unsigned char>>();
+            if (ok) tiny24(*d, *sm);
+            app_.post([this, url, d, ok, sm] {
                 --inflight_;
                 Entry& en = covers_[url];
                 en.loading = false;
                 if (!ok) { en.failed = true; return; }
                 en.id = gfx_.create(d->rgba.data(), d->w, d->h);
+                if (!sm->empty()) {
+                    en.blur = gfx_.create(sm->data(), 24, 24);
+                    // главный цвет: среднее с упором на насыщенные пиксели
+                    double r = 0, g = 0, b = 0, wsum = 0;
+                    for (std::size_t i = 0; i + 3 < sm->size(); i += 4) {
+                        const double R = (*sm)[i], G = (*sm)[i + 1], B = (*sm)[i + 2];
+                        const double w = (std::max({R, G, B}) - std::min({R, G, B})) / 255.0 + 0.03;
+                        r += R * w; g += G * w; b += B * w; wsum += w;
+                    }
+                    r /= wsum * 255.0; g /= wsum * 255.0; b /= wsum * 255.0;
+                    const double mx = std::max({r, g, b}), mn = std::min({r, g, b}), d = mx - mn;
+                    double h = 0;
+                    if (d > 1e-6) {
+                        if (mx == r) h = std::fmod((g - b) / d, 6.0);
+                        else if (mx == g) h = (b - r) / d + 2.0;
+                        else h = (r - g) / d + 4.0;
+                        h *= 60.0;
+                        if (h < 0) h += 360.0;
+                    }
+                    en.hue = static_cast<float>(h);
+                    en.sat = mx > 1e-6 ? static_cast<float>(d / mx) : 0.f;
+                }
             });
         });
     };
@@ -238,6 +283,19 @@ ImTextureID Textures::cover(const std::string& url) {
         app_.fetchUrl(url, use);
     }
     return 0;
+}
+
+bool Textures::coverTint(const std::string& url, float& hue, float& sat) {
+    auto it = covers_.find(url);
+    if (it == covers_.end() || it->second.hue < 0.f) return false;
+    hue = it->second.hue;
+    sat = it->second.sat;
+    return true;
+}
+
+ImTextureID Textures::coverBlur(const std::string& url) {
+    auto it = covers_.find(url);
+    return it == covers_.end() ? 0 : it->second.blur;
 }
 
 void Textures::setTeto(const std::string& bytes) {
@@ -369,6 +427,7 @@ void Textures::collect() {
     for (std::size_t i = 0; i < order.size() / 2; ++i) {
         auto it = covers_.find(order[i].second);
         if (it->second.id) gfx_.destroy(it->second.id);
+        if (it->second.blur) gfx_.destroy(it->second.blur);
         covers_.erase(it);
     }
 }

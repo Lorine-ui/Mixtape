@@ -1,3 +1,6 @@
+#include <string>
+#include <cstring>
+#include <cstdio>
 #include "parsers.hpp"
 
 #include <algorithm>
@@ -840,6 +843,177 @@ std::vector<LyricLine> parseLrc(const std::string& lrc) {
         if (stamps.empty()) continue;
         text = trim(text);
         for (double t : stamps) out.push_back({t, text});
+    }
+    std::stable_sort(out.begin(), out.end(), [](const LyricLine& a, const LyricLine& b) { return a.t < b.t; });
+    return out;
+}
+
+
+// ---------- транслитерация (кириллица, хангыль, кана) ----------
+namespace {
+std::u32string decodeU8(const std::string& s) {
+    std::u32string o;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        char32_t cp = c;
+        int n = 0;
+        if (c >= 0xF0) { cp = c & 0x07; n = 3; } else if (c >= 0xE0) { cp = c & 0x0F; n = 2; } else if (c >= 0xC0) { cp = c & 0x1F; n = 1; }
+        ++i;
+        for (int k = 0; k < n && i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80; ++k, ++i)
+            cp = (cp << 6) | (static_cast<unsigned char>(s[i]) & 0x3F);
+        o += cp;
+    }
+    return o;
+}
+void putU8(std::string& o, char32_t cp) {
+    if (cp < 0x80) o += static_cast<char>(cp);
+    else if (cp < 0x800) { o += static_cast<char>(0xC0 | (cp >> 6)); o += static_cast<char>(0x80 | (cp & 0x3F)); }
+    else if (cp < 0x10000) { o += static_cast<char>(0xE0 | (cp >> 12)); o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)); o += static_cast<char>(0x80 | (cp & 0x3F)); }
+    else { o += static_cast<char>(0xF0 | (cp >> 18)); o += static_cast<char>(0x80 | ((cp >> 12) & 0x3F)); o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)); o += static_cast<char>(0x80 | (cp & 0x3F)); }
+}
+const char* const kCyr[32] = {"a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+                              "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"};
+const char* const kHira[83] = {
+    "a", "a", "i", "i", "u", "u", "e", "e", "o", "o", "ka", "ga", "ki", "gi", "ku", "gu", "ke", "ge", "ko", "go",
+    "sa", "za", "shi", "ji", "su", "zu", "se", "ze", "so", "zo", "ta", "da", "chi", "ji", "", "tsu", "zu", "te", "de", "to", "do",
+    "na", "ni", "nu", "ne", "no", "ha", "ba", "pa", "hi", "bi", "pi", "fu", "bu", "pu", "he", "be", "pe", "ho", "bo", "po",
+    "ma", "mi", "mu", "me", "mo", "ya", "ya", "yu", "yu", "yo", "yo", "ra", "ri", "ru", "re", "ro", "wa", "wa", "i", "e", "o", "n"};
+const char* const kHgL[19] = {"g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"};
+const char* const kHgV[21] = {"a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"};
+const char* const kHgT[28] = {"", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"};
+}  // namespace
+
+std::string romanize(const std::string& text) {
+    const std::u32string cps = decodeU8(text);
+    std::string out;
+    bool any = false, ideo = false, gem = false;
+    std::size_t lastStart = std::string::npos;
+    for (std::size_t i = 0; i < cps.size(); ++i) {
+        char32_t c = cps[i];
+        // кириллица
+        std::string cyr;
+        bool upper = false, isCyr = true;
+        char32_t lc = c;
+        if (c >= 0x410 && c <= 0x42F) { lc = c + 0x20; upper = true; }
+        else if (c == 0x401) { lc = 0x451; upper = true; }
+        else if (c == 0x406) { lc = 0x456; upper = true; }
+        else if (c == 0x407) { lc = 0x457; upper = true; }
+        else if (c == 0x404) { lc = 0x454; upper = true; }
+        else if (c == 0x490) { lc = 0x491; upper = true; }
+        if (lc >= 0x430 && lc <= 0x44F) cyr = kCyr[lc - 0x430];
+        else if (lc == 0x451) cyr = "yo";
+        else if (lc == 0x456) cyr = "i";
+        else if (lc == 0x457) cyr = "yi";
+        else if (lc == 0x454) cyr = "ye";
+        else if (lc == 0x491) cyr = "g";
+        else isCyr = false;
+        if (isCyr) {
+            any = true;
+            if (upper && !cyr.empty()) cyr[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cyr[0])));
+            out += cyr;
+            lastStart = std::string::npos;
+            continue;
+        }
+        // хангыль
+        if (c >= 0xAC00 && c <= 0xD7A3) {
+            const int idx = static_cast<int>(c - 0xAC00);
+            out += kHgL[idx / 588];
+            out += kHgV[(idx % 588) / 28];
+            out += kHgT[idx % 28];
+            any = true;
+            lastStart = std::string::npos;
+            continue;
+        }
+        // кана
+        char32_t h = 0;
+        if (c >= 0x3041 && c <= 0x3093) h = c;
+        else if (c >= 0x30A1 && c <= 0x30F3) h = c - 0x60;
+        if (h) {
+            any = true;
+            const std::string rom = kHira[h - 0x3041];
+            if (h == 0x3063) { gem = true; continue; }  // っ: удвоить следующую согласную
+            const bool smallY = h == 0x3083 || h == 0x3085 || h == 0x3087;
+            const bool smallV = h == 0x3041 || h == 0x3043 || h == 0x3045 || h == 0x3047 || h == 0x3049;
+            if ((smallY || smallV) && lastStart != std::string::npos) {
+                std::string prev = out.substr(lastStart);
+                const char v = rom.back();
+                std::string tok;
+                if (smallY && prev.size() >= 2 && prev.back() == 'i') {
+                    const std::string stem = prev.substr(0, prev.size() - 1);
+                    tok = (stem == "sh" || stem == "ch" || stem == "j") ? stem + v : stem + "y" + v;
+                } else if (smallV && prev.size() >= 2) {
+                    tok = prev.substr(0, prev.size() - 1) + v;
+                } else tok = prev + rom;
+                out.replace(lastStart, std::string::npos, tok);
+                continue;
+            }
+            std::string tok = rom;
+            if (gem && !tok.empty()) { tok = tok.compare(0, 2, "ch") == 0 ? "t" + tok : std::string(1, tok[0]) + tok; }
+            gem = false;
+            lastStart = out.size();
+            out += tok;
+            continue;
+        }
+        if (c == 0x30FC) {  // ー: протяжка — повторить гласную
+            if (!out.empty()) { const char v = out.back(); if (std::strchr("aiueo", v)) out += v; }
+            any = true;
+            continue;
+        }
+        if (c >= 0x4E00 && c <= 0x9FFF) ideo = true;
+        lastStart = std::string::npos;
+        putU8(out, c);
+    }
+    if (!any || ideo) return std::string();
+    return out;
+}
+
+// Пословные тексты в формате Netease: [начало,длина](начало_слова,длина,0)слово ...
+std::vector<LyricLine> parseNeteaseYrc(const std::string& s) {
+    std::vector<LyricLine> out;
+    auto tagAt = [](const std::string& str, std::size_t i, long long& a, long long& b, int& used) {
+        long long z = 0;
+        used = 0;
+        return str[i] == '(' && std::sscanf(str.c_str() + i, "(%lld,%lld,%lld)%n", &a, &b, &z, &used) == 3 && used > 0;
+    };
+    std::size_t pos = 0;
+    while (pos < s.size()) {
+        const std::size_t nl = s.find('\n', pos);
+        std::string line = s.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = nl == std::string::npos ? s.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        long long st = 0, du = 0;
+        if (line.empty() || line[0] != '[' || std::sscanf(line.c_str(), "[%lld,%lld]", &st, &du) != 2) continue;
+        const std::size_t close = line.find(']');
+        if (close == std::string::npos) continue;
+        LyricLine ln;
+        ln.t = static_cast<double>(st) / 1000.0;
+        std::string full;
+        for (std::size_t i = close + 1; i < line.size();) {
+            long long a = 0, b = 0;
+            int used = 0;
+            if (!tagAt(line, i, a, b, used)) { ++i; continue; }
+            i += static_cast<std::size_t>(used);
+            std::size_t j = i;
+            while (j < line.size()) {
+                long long a2, b2;
+                int u2;
+                if (tagAt(line, j, a2, b2, u2)) break;
+                ++j;
+            }
+            LyricWord w;
+            w.t = static_cast<double>(a) / 1000.0;
+            w.d = static_cast<double>(b) / 1000.0;
+            w.text = line.substr(i, j - i);
+            full += w.text;
+            ln.words.push_back(std::move(w));
+            i = j;
+        }
+        ln.text = trim(full);
+        if (ln.text.empty()) continue;
+        if (ln.t < 10.0 && (ln.text.find(" : ") != std::string::npos || ln.text.find("\xEF\xBC\x9A") != std::string::npos ||
+                            ln.text.find(": ") != std::string::npos))
+            continue;  // «作词 : …», «Producer: …» — это не слова песни
+        out.push_back(std::move(ln));
     }
     std::stable_sort(out.begin(), out.end(), [](const LyricLine& a, const LyricLine& b) { return a.t < b.t; });
     return out;

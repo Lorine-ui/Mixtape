@@ -33,6 +33,8 @@ public:
 
     // 0, пока картинка грузится или её нет. Повторные вызовы дешёвые.
     ImTextureID cover(const std::string& url);
+    bool coverTint(const std::string& url, float& hue, float& sat);  // главный цвет обложки
+    ImTextureID coverBlur(const std::string& url);  // крошечная копия обложки: растянутая, даёт мягкий размытый фон
 
     void setTeto(const std::string& bytes);  // png, jpg или gif
     // Кадр анимации на момент timeSec (для статичной картинки всегда один).
@@ -56,7 +58,8 @@ public:
 
 private:
     struct Entry {
-        ImTextureID id = 0;
+        ImTextureID id = 0, blur = 0;
+        float hue = -1.f, sat = 0.f;
         bool loading = false, failed = false;
         unsigned long long used = 0;
     };

@@ -125,6 +125,16 @@ ImVec2 measureRaw(ImFont* f, float size, const std::string& s, float wrap = 0) {
 
 ImVec2 measure(ImFont* f, float size, const std::string& s0, float wrap) { return sized(f, size * g_textK, tr(s0), wrap); }
 
+void drawLit(ImDrawList* dl, ImFont* f, float size, ImVec2 pos, ImU32 col, const std::string& s, float wrap) {
+    if (s.empty()) return;
+    size *= g_textK;
+    ImFont* ff = pick(f, size, s);
+    const FontFit ft = fitOf(ff);
+    dl->AddText(ff, size * ft.k, ImVec2(pos.x, pos.y + ft.dy * size), col, s.c_str(), nullptr, wrap);
+}
+
+ImVec2 measureLit(ImFont* f, float size, const std::string& s, float wrap) { return sized(f, size * g_textK, s, wrap); }
+
 std::string ellipsize(ImFont* f, float size, const std::string& s0, float maxW) {
     const std::string s = tr(s0);  // режем уже переведённую строку
     if (measureRaw(f, size, s).x <= maxW) return s;

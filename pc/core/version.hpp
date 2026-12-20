@@ -4,7 +4,7 @@
 
 namespace mx {
 
-constexpr const char* kVersion = "1.3";
+constexpr const char* kVersion = "1.4";
 constexpr const char* kReleaseApi = "https://api.github.com/repos/Lorine-ui/Mixtape/releases/latest";
 constexpr const char* kReleasePage = "https://github.com/Lorine-ui/Mixtape/releases/latest";
 

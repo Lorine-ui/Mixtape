@@ -95,6 +95,8 @@ std::string cleanTitle(const std::string& s);
 Query cleanQuery(const std::string& title, const std::string& artist);
 std::vector<Query> lyricVariants(const std::string& title, const std::string& artist);
 std::vector<LyricLine> parseLrc(const std::string& lrc);
+std::vector<LyricLine> parseNeteaseYrc(const std::string& yrc);  // пословные метки
+std::string romanize(const std::string& utf8);  // латиницей; пусто, если нечего или это иероглифы
 const Json* pickBestLyrics(const Json& arr, const Query& c, double dur);
 Lyrics shapeLyrics(const Json& lrclibItem);
 std::string lyricsOvhText(const Json& root);  // пусто, если текста нет

@@ -44,6 +44,9 @@ struct Platform {
     std::function<void(int r, int g, int b)> setTitleBarColor;     // заголовок окна в цвет темы
     std::function<std::string(const std::string& defName)> pickSaveAudio;  // куда сохранить песню; пусто — отмена
     std::function<void(const std::string&)> openUrl;                 // открыть ссылку в браузере
+    std::string updateAsset;  // имя файла обновления в релизе на GitHub (Mixtape.exe / Mixtape.apk); пусто — само не обновляется
+    // поставить скачанный и проверенный файл обновления; пусто — всё хорошо, иначе — что сказать пользователю
+    std::function<std::string(const std::string& path)> installUpdate;
     // выбор папки или диска для песен; done может прийти из любого потока, отмена — done("") или ничего
     std::function<void(std::function<void(std::string)> done)> pickFolder;
     std::function<std::vector<std::string>(const std::string& dir)> listFolder;  // только телефон: имена файлов в папке
@@ -76,7 +79,7 @@ struct AccountState {
     }
 };
 
-enum class ViewKind { Home, Search, Library, Playlist, Clips, Offline, Stats, ForYou, Artist, Album, History };
+enum class ViewKind { Home, Search, Library, Playlist, Clips, Offline, Stats, ForYou, Artist, Album, History, Artists };
 
 struct ImportState {
     bool running = false, done = false;
@@ -90,6 +93,8 @@ struct LyricsState {
     std::string key, message;  // message: «Текст не найден» и подобное
     Lyrics data;
     double offset = 0;
+    bool transBusy = false;
+    std::string transTried;    // песня|язык, для которых перевод уже запрашивали
 };
 
 class App {
@@ -178,6 +183,11 @@ public:
     // Имя из подписи песни; из «A & B» берётся первый. strict — имя из чужого источника: открываем, только если
     // на YouTube Music есть исполнитель с точно таким именем, иначе показываем обычный поиск.
     void openArtist(const std::string& names, bool strict = false);
+    // подписки на исполнителей (лежат в настройках, вместе с ними уходят в аккаунт)
+    struct Follow { std::string name, cover; };
+    std::vector<Follow> follows() const;
+    bool isFollowing(const std::string& name) const;
+    void setFollow(const std::string& name, const std::string& cover, bool on, bool quiet = false);
     void openAlbum(const YtmAlbum& a);
 
     void openView(ViewKind v, const std::string& playlistId = "");
@@ -246,6 +256,11 @@ public:
     void checkUpdates();
     void syncCopies(const Track& a);
     std::string newVersion;                   // номер вышедшей версии; пусто — новых нет
+    void installUpdate();                     // скачать новую версию, проверить и поставить; не вышло — открыть страницу загрузки
+    std::string updateLabel() const;          // надпись на кнопке: «Скачать новую версию 1.4» или ход скачивания
+    bool updating = false;                    // идёт скачивание обновления
+    std::atomic<float> updateProg{0};         // 0..1
+    std::string updateUrl_, updateSha_, updateFile_;  // откуда качать, какая должна быть сумма, где лежит готовый файл
     double updateAt_ = 8;
     double shareAt_ = 0;
     void setPlaylistCover(const std::string& id, const std::string& imagePath);
@@ -295,6 +310,10 @@ public:
     LyricsState ly;
     void openLyrics(bool open);
     void loadLyrics(bool force);
+    void upgradeWords(const std::string& key, const std::string& title, const std::string& artist, double dur, int token);
+    bool lyricsNeedTrans() const;
+    void translateLyrics();
+    bool lyricsHas(const Track& t, const std::string& qLower) const;  // слова из песни
     void setOwnLyrics(const std::string& text);
     void shiftLyrics(double d);
     int lyricLineAt(double t) const;
@@ -360,6 +379,8 @@ private:
     std::unique_ptr<Net> net_;
     std::map<std::string, Track> cache_;   // треки из поиска (ещё не в библиотеке)
     std::set<std::string> seenRandom_;
+    std::set<std::string> shownRecs_;       // что уже показывалось во вкладке «Для вас» — второй раз не предлагаем
+    std::set<std::string> lastSeedArtists_;  // по ком подбирали в прошлый раз — теперь берём других
     std::map<std::string, Lyrics> lyCache_;
     std::optional<Prefetch> prefetched_;
     std::string prefetching_;
@@ -388,6 +409,7 @@ private:
     std::string peaksFor_;
     std::string loadedBase_;  // id трека, чей звук сейчас в плеере
     bool lyCacheDirty_ = false;
+    mutable std::map<std::string, std::pair<std::size_t, std::string>> lyLower_;  // для поиска по словам песен
     // статистика
     double lastTick_ = 0, sessionSec_ = 0, statsSavedAt_ = 0;
     bool statsDirty_ = false;

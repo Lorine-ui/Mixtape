@@ -120,7 +120,7 @@ void Ui::drawTabBar() {
     dl->AddLine(a, ImVec2(b.x, a.y), white(0.07f), 1.f);
     struct Tab { const char* id; Icon ic; const char* label; bool active; };
     bool moreActive = modal_ == Modal::More || app_.view == ViewKind::Clips || app_.view == ViewKind::Playlist ||
-                      app_.view == ViewKind::ForYou || app_.view == ViewKind::Stats || app_.view == ViewKind::History;
+                      app_.view == ViewKind::ForYou || app_.view == ViewKind::Stats || app_.view == ViewKind::History || app_.view == ViewKind::Artists;
     const Tab tabs[] = {
         {"##tHome", Icon::Home, "Главная", app_.view == ViewKind::Home || app_.view == ViewKind::Search},
         {"##tLib", Icon::HeartFilled, "Моя музыка", app_.view == ViewKind::Library},
@@ -229,6 +229,7 @@ void Ui::modalMore(ImVec2 o, ImVec2 sz) {
     if (item("##mAcct", Icon::User, "Аккаунт", app_.acct.loggedIn() ? app_.acct.name() : "Войдите — музыка будет на всех устройствах")) openModal(Modal::Account);
     if (item("##mProf", Icon::User, "Профиль", "Ник, фото, цвет и рамка")) openModal(Modal::Profile);
     if (item("##mRec", Icon::Sparkle, "Для вас", "Похожее на то, что вы слушаете")) { closeModal(); app_.openView(ViewKind::ForYou); }
+    if (item("##mArt", Icon::User, "Исполнители", "Те, на кого вы подписались")) { closeModal(); app_.openView(ViewKind::Artists); }
     if (item("##mStat", Icon::Chart, "Статистика", "Сколько и что вы слушаете")) { closeModal(); app_.openView(ViewKind::Stats); }
     if (item("##mHist", Icon::Loop, "Недавно слушали", "Всё, что играло, даже если вы это не сохранили")) { closeModal(); app_.openView(ViewKind::History); }
     if (item("##mClips", Icon::Scissors, "Фрагменты", "Кусочки песен")) { closeModal(); app_.openView(ViewKind::Clips); }

@@ -1,5 +1,6 @@
 // Тесты ядра: без сети и без звука. Запуск: ctest или ./mxtests
 #include "dupes.hpp"
+#include "sha256.hpp"
 #include "version.hpp"
 #include <algorithm>
 #include <cmath>
@@ -61,6 +62,12 @@ int main() {
         ListenStats copy;
         copy.fromJson(st.toJson());
         CHECK(copy.recent(5).size() == 1u);
+    });
+    run("sha256: известные значения и длинные данные", [] {
+        CHECK(sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        CHECK(sha256Hex(std::string(1000000, 'a')) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     });
     run("версии: 1.10 новее 1.9, буква v не мешает", [] {
         CHECK(newerVersion("v1.4", "1.3"));
@@ -319,6 +326,45 @@ int main() {
         for (auto& x : v) { if (x.artist.empty()) hasNoArtist = true; if (x.title == "Song") hasPlain = true; }
         CHECK(hasNoArtist);
         CHECK(hasPlain);
+    });
+
+    run("тексты: транслитерация", [] {
+        CHECK_EQ(romanize("Привет, Щука"), std::string("Privet, Shchuka"));
+        CHECK_EQ(romanize("사랑"), std::string("sarang"));
+        CHECK_EQ(romanize("한국"), std::string("hanguk"));
+        CHECK_EQ(romanize("さくら"), std::string("sakura"));
+        CHECK_EQ(romanize("きょう"), std::string("kyou"));
+        CHECK_EQ(romanize("がっこう"), std::string("gakkou"));
+        CHECK_EQ(romanize("ちゃ"), std::string("cha"));
+        CHECK_EQ(romanize("ラーメン"), std::string("raamen"));
+        CHECK_EQ(romanize("愛してる"), std::string());
+        CHECK_EQ(romanize("Hello world"), std::string());
+    });
+
+    run("тексты: пословные метки Netease", [] {
+        auto v = parseNeteaseYrc("[0,1000](0,1000,0) 作词 : X\n[23550,1290](23550,240,0)I've (23790,300,0)been \n[27000,500](27000,200,0)Wo(27200,300,0)w\n");
+        CHECK_EQ(v.size(), 2u);
+        if (v.size() == 2) {
+            CHECK_EQ(v[0].text, std::string("I've been"));
+            CHECK_EQ(v[0].words.size(), 2u);
+            CHECK(NEAR(v[0].t, 23.55));
+            CHECK(NEAR(v[0].words[1].t, 23.79));
+            CHECK_EQ(v[1].text, std::string("Wow"));
+        }
+        Lyrics l;
+        LyricLine ln;
+        ln.t = 1.5; ln.text = "hi there"; ln.words.push_back({1.5, 0.3, "hi "}); ln.words.push_back({1.8, 0.4, "there"});
+        l.lines.push_back(ln);
+        l.trans = {"привет"};
+        l.transLang = "ru";
+        l.wordsTried = true;
+        Lyrics b = lyricsFromJson(Json::parse(toJson(l).dump()));
+        CHECK_EQ(b.lines.size(), 1u);
+        CHECK_EQ(b.lines[0].words.size(), 2u);
+        CHECK_EQ(b.lines[0].words[1].text, std::string("there"));
+        CHECK_EQ(b.trans.size(), 1u);
+        CHECK_EQ(b.transLang, std::string("ru"));
+        CHECK(b.wordsTried);
     });
 
     run("parsers: выбор текста LRCLIB", [] {

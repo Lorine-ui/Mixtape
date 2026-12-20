@@ -39,6 +39,7 @@ void Ui::drawContent(ImVec2 pos, ImVec2 size) {
     switch (app_.view) {
         case ViewKind::Home: viewHome(ImVec2(size.x, size.y - top)); break;
         case ViewKind::Stats: viewStats(ImVec2(size.x, size.y - top)); break;
+        case ViewKind::Artists: viewArtists(ImVec2(size.x, size.y - top)); break;
         default: viewList(ImVec2(size.x, size.y - top)); break;
     }
     ImGui::EndChild();
@@ -210,7 +211,7 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
     if (tile) {
         Icon ic = app_.view == ViewKind::History ? Icon::Loop : app_.view == ViewKind::Library ? Icon::HeartFilled : app_.view == ViewKind::Clips ? Icon::Scissors
                 : app_.view == ViewKind::Offline ? Icon::Download : app_.view == ViewKind::ForYou ? Icon::Sparkle
-                : app_.view == ViewKind::Stats ? Icon::Chart : app_.view == ViewKind::Artist ? Icon::User : Icon::Note;
+                : app_.view == ViewKind::Stats ? Icon::Chart : (app_.view == ViewKind::Artist || app_.view == ViewKind::Artists) ? Icon::User : Icon::Note;
         float hue = app_.view == ViewKind::Playlist ? hueOf(title) : pal_.hue;
         ImVec2 t0(x, yy), t1(x + ts, yy + ts);
         softShadow(dl, t0, t1, radius(18.f), 18.f, 0.5f * a);
@@ -230,7 +231,7 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
     const char* kicker = app_.view == ViewKind::History ? "ИСТОРИЯ" : app_.view == ViewKind::Library ? "КОЛЛЕКЦИЯ" : app_.view == ViewKind::Playlist ? "ПЛЕЙЛИСТ"
                        : app_.view == ViewKind::Clips ? "ФРАГМЕНТЫ" : app_.view == ViewKind::Offline ? "БЕЗ ИНТЕРНЕТА"
                        : app_.view == ViewKind::ForYou ? "ПОДБОРКА" : app_.view == ViewKind::Stats ? "ВАША МУЗЫКА"
-                       : app_.view == ViewKind::Artist ? "ИСПОЛНИТЕЛЬ" : app_.view == ViewKind::Album ? "АЛЬБОМ" : "ПОИСК";
+                       : app_.view == ViewKind::Artists ? "ПОДПИСКИ" : app_.view == ViewKind::Artist ? "ИСПОЛНИТЕЛЬ" : app_.view == ViewKind::Album ? "АЛЬБОМ" : "ПОИСК";
     float textW = w - kPad - (tx - o.x);
     float ky = tile ? yy + ts / 2 - (mobile_ ? 40.f : 50.f) : yy;
     drawText(dl, F_.bold, 12.f, ImVec2(tx, ky), alpha(pal_.acc, 0.95f * a), kicker);
@@ -298,6 +299,11 @@ void Ui::listHeader(float w, const std::string& title, const std::string& sub, c
     if (app_.view == ViewKind::Artist && !app_.artist.error.empty() && btn("##artSearch", "Искать в других источниках", true, false, Icon::Search)) {
         const std::string n = app_.artist.name;
         app_.search(n);
+    }
+    if (app_.view == ViewKind::Artist && !app_.artist.loading && app_.artist.error.empty()) {
+        const bool fol = app_.isFollowing(app_.artist.name);
+        if (btn("##follow", fol ? "Вы подписаны" : "Подписаться", !fol, fol, fol ? Icon::Check : Icon::Plus))
+            app_.setFollow(app_.artist.name, app_.artist.cover, !fol);
     }
     if (app_.view == ViewKind::Playlist) {
         if (btn("##renPl", "Переименовать", false, false, Icon::Note)) { renameBuf_ = title; openModal(Modal::Rename); }
@@ -516,9 +522,9 @@ void Ui::viewHome(ImVec2 size) {
     float a = easeOut(static_cast<float>((app_.now() - viewStart_) / 0.5));
 
     if (!app_.newVersion.empty() && app_.platform.openUrl) {
-        const std::string label = "Скачать новую версию " + app_.newVersion;
+        const std::string label = app_.updateLabel();
         const float bw = pillWidth(label, false) + 8.f;
-        if (pill("##hUpd", dl, ImVec2(o.x + kPad, o.y + y - ImGui::GetScrollY()), ImVec2(bw, 40), label, true)) app_.platform.openUrl(kReleasePage);
+        if (pill("##hUpd", dl, ImVec2(o.x + kPad, o.y + y - ImGui::GetScrollY()), ImVec2(bw, 40), label, true)) app_.installUpdate();
         y += 54.f;
     }
     // баннер с приветствием по времени суток
@@ -798,6 +804,51 @@ void Ui::viewStats(ImVec2 size) {
     }
     ImGui::SetCursorPos(ImVec2(0, y));
     ImGui::Dummy(ImVec2(1, bottomPad()));
+}
+
+// Страница «Исполнители»: те, на кого вы подписались. Нажатие — страница исполнителя, крестик — отписаться.
+void Ui::viewArtists(ImVec2 size) {
+    const std::vector<App::Follow> fl = app_.follows();
+    float w = contentWidth(size.x), y = 8.f;
+    ImVec2 o = ImGui::GetWindowPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float a = calm() ? 1.f : easeOut(static_cast<float>((app_.now() - viewStart_) / 0.4));
+    listHeader(w, "Исполнители", fl.empty() ? std::string("Те, на кого вы подписались") : "Подписки: " + std::to_string(fl.size()), {}, y);
+    const float x = o.x + kPad, inner = w - kPad * 2;
+    if (fl.empty()) {
+        drawText(dl, F_.regular, 15.f, ImVec2(x, o.y + y - ImGui::GetScrollY() + 20.f), white(0.5f),
+                 "Вы пока ни на кого не подписаны. Откройте страницу исполнителя (нажмите на его имя у любой песни) и нажмите «Подписаться».", inner);
+        ImGui::SetCursorPos(ImVec2(0, y));
+        ImGui::Dummy(ImVec2(1, 260));
+        return;
+    }
+    std::string drop;
+    const float rh = 72.f, r = 26.f;
+    for (std::size_t i = 0; i < fl.size(); ++i) {
+        const App::Follow& f = fl[i];
+        ImGui::PushID(static_cast<int>(i));
+        const float ry = o.y + y - ImGui::GetScrollY();
+        Hit h = hit("##afRow", ImVec2(x, ry), ImVec2(inner - 52.f, rh - 8.f));
+        listItem(dl, h, ImVec2(x, ry), ImVec2(x + inner, ry + rh - 8.f), false, radius(16.f), false);
+        const ImVec2 c(x + 14.f + r, ry + (rh - 8.f) / 2.f);
+        const ImTextureID tx = f.cover.empty() ? ImTextureID(0) : tex_.cover(f.cover);
+        if (tx) {
+            textureCircle(dl, tx, c, r, 0.f, snow(a));
+        } else {
+            dl->AddCircleFilled(c, r, u32(hsl(hueOf(f.name), 0.5f, 0.3f)), 32);
+            icon(dl, Icon::User, c, 24.f, snow(0.9f));
+        }
+        const float tx0 = c.x + r + 16.f;
+        drawText(dl, F_.bold, 17.f, ImVec2(tx0, c.y - measure(F_.bold, 17.f, "Ag").y / 2), white(0.96f * a),
+                 ellipsize(F_.bold, 17.f, f.name, x + inner - 60.f - tx0));
+        if (iconButton("##afOff", dl, ImVec2(x + inner - 26.f, c.y), 40.f, Icon::Close, false, "Отписаться")) drop = f.name;
+        if (h.clicked) goArtist(f.name);
+        y += rh;
+        ImGui::PopID();
+    }
+    if (!drop.empty()) app_.setFollow(drop, "", false);
+    ImGui::SetCursorPos(ImVec2(0, y));
+    ImGui::Dummy(ImVec2(1, 130));
 }
 
 }  // namespace mx::ui

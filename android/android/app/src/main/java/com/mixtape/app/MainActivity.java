@@ -357,6 +357,49 @@ public class MainActivity extends NativeActivity {
         return (audio ? "Музыка/Mixtape/" : image ? "Картинки/Mixtape/" : "Загрузки/Mixtape/") + f.getName();
     }
 
+    // обновление: проверенный apk — в «Загрузки/Mixtape» и окно установки системы; "" — всё хорошо, иначе что сказать
+    static String installApk(String path) {
+        final File f = new File(path);
+        try {
+            if (!inst.getPackageManager().canRequestPackageInstalls()) {
+                inst.runOnUiThread(() -> {
+                    try {
+                        inst.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + inst.getPackageName())));
+                    } catch (Throwable ignored) { }
+                });
+                return "Разрешите Mixtape ставить приложения, вернитесь и нажмите ещё раз";
+            }
+            ContentResolver cr = inst.getContentResolver();
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Mixtape");
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri item = cr.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+            if (item == null) return "Не удалось запустить обновление";
+            try (InputStream in = new FileInputStream(f); OutputStream out = cr.openOutputStream(item)) {
+                copy(in, out);
+            } catch (Throwable t) {
+                cr.delete(item, null, null);
+                return "Не удалось запустить обновление";
+            }
+            v.clear();
+            v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(item, v, null, null);
+            f.delete();
+            final Uri apk = item;
+            inst.runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(apk, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { inst.startActivity(i); } catch (Throwable ignored) { }
+            });
+            return "";
+        } catch (Throwable t) {
+            return "Не удалось запустить обновление";
+        }
+    }
+
     private static String mimeFor(String name) {
         String n = name.toLowerCase();
         if (n.endsWith(".m4a") || n.endsWith(".aac")) return "audio/mp4";

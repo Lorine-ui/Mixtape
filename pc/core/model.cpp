@@ -1,3 +1,4 @@
+#include <cmath>
 #include "model.hpp"
 
 #include <chrono>
@@ -125,10 +126,33 @@ Json toJson(const Lyrics& l) {
     if (l.instrumental) o.set("instrumental", true);
     if (!l.lines.empty()) {
         Json a = Json::array();
-        for (const auto& x : l.lines) { Json e = Json::object(); e.set("t", x.t); e.set("text", x.text); a.push(std::move(e)); }
+        for (const auto& x : l.lines) {
+            Json e = Json::object();
+            e.set("t", x.t);
+            e.set("text", x.text);
+            if (!x.words.empty()) {
+                Json ws = Json::array();
+                for (const auto& w : x.words) {
+                    Json q = Json::array();
+                    q.push(Json(std::round(w.t * 1000.0) / 1000.0));
+                    q.push(Json(std::round(w.d * 1000.0) / 1000.0));
+                    q.push(Json(w.text));
+                    ws.push(std::move(q));
+                }
+                e.set("w", std::move(ws));
+            }
+            a.push(std::move(e));
+        }
         o.set("lines", std::move(a));
     }
     putStr(o, "plain", l.plain);
+    if (!l.trans.empty()) {
+        Json a = Json::array();
+        for (const auto& t : l.trans) a.push(Json(t));
+        o.set("tr", std::move(a));
+        putStr(o, "trl", l.transLang);
+    }
+    if (l.wordsTried) o.set("wt", true);
     return o;
 }
 
@@ -138,8 +162,21 @@ Lyrics lyricsFromJson(const Json& j) {
     l.artist = j["artist"].asStr();
     l.src = j["src"].asStr();
     l.instrumental = j["instrumental"].asBool();
-    for (const auto& x : j["lines"].items()) l.lines.push_back({x["t"].asNum(), x["text"].asStr()});
+    for (const auto& x : j["lines"].items()) {
+        LyricLine ln;
+        ln.t = x["t"].asNum();
+        ln.text = x["text"].asStr();
+        for (const auto& w : x["w"].items()) {
+            const auto& q = w.items();
+            if (q.size() >= 3) ln.words.push_back({q[0].asNum(), q[1].asNum(), q[2].asStr()});
+        }
+        l.lines.push_back(std::move(ln));
+    }
     l.plain = j["plain"].asStr();
+    for (const auto& t : j["tr"].items()) l.trans.push_back(t.asStr());
+    if (l.trans.size() != l.lines.size()) l.trans.clear();
+    l.transLang = j["trl"].asStr();
+    l.wordsTried = j["wt"].asBool();
     return l;
 }
 

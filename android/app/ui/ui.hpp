@@ -2,6 +2,7 @@
 // Файлы: ui.cpp (каркас, боковая панель, мини-плеер), views.cpp (списки), fullplayer.cpp (проигрыватель, текст,
 // фрагменты), modals.cpp (настройки, перенос, плейлисты, пасхалка).
 #pragma once
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -31,6 +32,8 @@ struct ThemeDef {
 const ThemeDef& themeById(const std::string& id);
 int themeCount();
 const ThemeDef& themeAt(int i);
+
+std::vector<std::string> wrapRows(ImFont* f, float fs, const std::string& s, float wrap);
 
 class Ui {
 public:
@@ -73,6 +76,13 @@ private:
     void readPrefs();                                           // раз в кадр: настройки вида из библиотеки
     int segmented(const char* id, ImDrawList* dl, ImVec2 pos, float h, const std::vector<std::string>& opts, int cur, float* outW = nullptr);
     ImTextureID coverOf(const Track& t) { return tex_.cover(t.ownCover.empty() ? t.cover : "file:" + t.ownCover); }
+    bool coverTintOf(const Track& t, float& h, float& sat) { const std::string u = t.ownCover.empty() ? t.cover : "file:" + t.ownCover; tex_.cover(u); return tex_.coverTint(u, h, sat); }
+    float fullHue_ = -1.f, fullSat_ = 0.7f;
+    ImTextureID coverBlurOf(const Track& t) {
+        const std::string u = t.ownCover.empty() ? t.cover : "file:" + t.ownCover;
+        tex_.cover(u);
+        return tex_.coverBlur(u);
+    }
     void drawCover(ImDrawList* dl, const Track& t, ImVec2 p, float size, float rounding);
     float hueOf(const std::string& s) const;
     // Заголовок и подпись под ним, по центру midY с учётом настоящей высоты текста (она зависит от размера текста).
@@ -110,6 +120,7 @@ private:
     void viewHome(ImVec2 size);
     void viewList(ImVec2 size);
     void viewStats(ImVec2 size);   // страница «Статистика»
+    void viewArtists(ImVec2 size);  // страница «Исполнители» — подписки
     std::string acctEmail_, acctPass_;  // поля окна «Аккаунт» (пароль стирается сразу после входа)
     bool acctCreate_ = false;           // вкладка «Регистрация»
     void listHeader(float w, const std::string& title, const std::string& sub, const std::vector<const Track*>& list, float& y);
@@ -120,6 +131,26 @@ private:
     void drawFull();
     void drawDeck(ImVec2 center, float ds);
     void drawLyrics(ImVec2 pos, ImVec2 size);
+    int lyricAnim() const { return std::max(0, std::min(11, static_cast<int>(app_.lib.getNum("lyAnim", 0)))); }  // эффект появления текста
+    float lySpeed() const { static const float v[3] = {0.6f, 1.f, 1.6f}; return v[std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lySpeed", 1))))]; }
+    float lyPower() const { static const float v[3] = {0.55f, 1.f, 1.6f}; return v[std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lyPower", 1))))]; }
+    float lySize() const { static const float v[3] = {0.85f, 1.f, 1.2f}; return v[std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lySize", 1))))]; }
+    int lyAlign() const { return std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lyAlign", 0)))); }  // 0 авто, 1 слева, 2 по центру
+    bool lyBoldOn() const { return app_.lib.getBool("lyBold", true); }
+    ImU32 lyHi(bool karaoke = false) const;      // цвет подсветки текущего слова или строки
+    bool lySweepOn() const { return app_.lib.getBool("lySweep", true); }
+    float lineFill(int cur, double tt) const;  // 0..1: какая часть текущей строки уже спета (по буквам)
+    void sweep(ImDrawList* dl, ImVec2 p, float w, float h, float frac, const std::function<void(float)>& draw);
+    void drawSweptLine(ImDrawList* dl, ImFont* f, float fs, float areaX, float areaW, float y, bool center, const std::string& s, float colW,
+                       float lineH, int anim, float k, float frac, float al, ImU32 hi);
+    const std::string& romOf(const std::string& s);  // транслитерация (с запоминанием)
+    std::map<std::string, std::string> romCache_;
+    void stepLyricAnim(int cur, int n, int style);  // раз в кадр перед рисованием строк
+    std::vector<float> lyK_, karW_;                 // сглаженное «появление» строк и слов
+    int lyCur_ = -2, lyStyle_ = -1, karCur_ = -2, karStyle_ = -1;
+    void animText(ImDrawList* dl, ImFont* f, float fs, ImVec2 p, ImU32 col, const std::string& s, int style, float k, float wrap = 0.f,
+                  bool raw = false, bool keepAlpha = false);
+    float lineAnimK(int i, int cur, double tt, int style) const;
     void drawFragment(ImVec2 pos, ImVec2 size);
     void drawKaraoke(ImVec2 pos, ImVec2 size);
     void drawProgress(ImVec2 pos, float w, bool big);

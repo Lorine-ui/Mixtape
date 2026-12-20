@@ -169,6 +169,16 @@ void Ui::drawLyrics(ImVec2 pos, ImVec2 size) {
         app_.lib.set("karaoke", Json(!setting("karaoke", false)));
         app_.touch();
     }
+    if (!L.loading && !L.data.lines.empty()) {
+        const bool trOn = setting("lyTrans", false);
+        if (pill("##lyTr", dl, ImVec2(pos.x + size.x - 108 - 100, pos.y), ImVec2(92, 30), "Перевод", false, trOn)) {
+            app_.lib.set("lyTrans", Json(!trOn));
+            app_.touch();
+            app_.ly.transTried.clear();
+        }
+        if (trOn && app_.lyricsNeedTrans()) app_.translateLyrics();
+        if (trOn && app_.ly.transBusy) drawText(dl, F_.regular, 12.f, ImVec2(pos.x + 10, pos.y + 8), white(0.5f), "Переводим…");
+    }
     auto centered = [&](const std::string& s, float fs, ImU32 col, float y, ImFont* f) {
         ImVec2 ts = measure(f, fs, s, size.x - 40);
         drawText(dl, f, fs, ImVec2(pos.x + (size.x - ts.x) / 2, y), col, s, size.x - 40);
@@ -184,15 +194,32 @@ void Ui::drawLyrics(ImVec2 pos, ImVec2 size) {
         double t = app_.position() + (app_.cur && app_.segment.hasLimit && !app_.segment.preview ? app_.segment.limS : 0.0);
         int cur = app_.lyricLineAt(t);
         // высота строк с учётом переноса, чтобы длинные не налезали друг на друга
-        float fsA = 30.f, fsB = 22.f, gap = 18.f;
-        std::vector<float> hs(L.data.lines.size()), ys(L.data.lines.size());
+        const float sz = lySize();
+        const float fsA = 30.f * sz, fsB = 22.f * sz, fsS = 14.f * sz, gap = 18.f, colW = size.x - 60;
+        ImFont* fa = lyBoldOn() ? F_.bold : F_.regular;
+        const bool showTr = setting("lyTrans", false), showRom = setting("lyRom", false), center = lyAlign() == 2;
+        const std::size_t nl = L.data.lines.size();
+        auto subRom = [&](std::size_t i) -> const std::string* {
+            if (!showRom || L.data.lines[i].text.empty()) return nullptr;
+            const std::string& r = romOf(L.data.lines[i].text);
+            return r.empty() ? nullptr : &r;
+        };
+        auto subTr = [&](std::size_t i) -> const std::string* {
+            if (!showTr || i >= L.data.trans.size() || L.data.trans[i].empty() || L.data.trans[i] == L.data.lines[i].text) return nullptr;
+            return &L.data.trans[i];
+        };
+        auto subH = [&](const std::string* s) { return s ? measureLit(F_.regular, fsS, *s, colW).y + 3.f : 0.f; };
+        std::vector<float> hs(nl), ys(nl);
         float total = 0;
-        for (std::size_t i = 0; i < hs.size(); ++i) {
+        for (std::size_t i = 0; i < nl; ++i) {
             bool a = static_cast<int>(i) == cur;
-            hs[i] = measure(a ? F_.bold : F_.regular, a ? fsA : fsB, L.data.lines[i].text.empty() ? " " : L.data.lines[i].text, size.x - 60).y + gap;
+            hs[i] = measureLit(a ? fa : F_.regular, a ? fsA : fsB, L.data.lines[i].text.empty() ? " " : L.data.lines[i].text, colW).y +
+                    subH(subRom(i)) + subH(subTr(i)) + gap;
             ys[i] = total;
             total += hs[i];
         }
+        const int anim = lyricAnim();
+        stepLyricAnim(cur, static_cast<int>(nl), anim);
         float target = cur >= 0 ? ys[static_cast<std::size_t>(cur)] + hs[static_cast<std::size_t>(cur)] / 2 : 0.f;
         float k = 1.f - std::exp(-6.f * dt_);
         lyScroll_ += (target - lyScroll_) * k;
@@ -209,13 +236,38 @@ void Ui::drawLyrics(ImVec2 pos, ImVec2 size) {
             const std::string& s = L.data.lines[i].text;
             if (s.empty()) continue;
             float fs = a ? fsA : fsB;
-            ImFont* f = a ? F_.bold : F_.regular;
-            ImVec2 ts = measure(f, fs, s, size.x - 60);
-            ImVec2 p(pos.x + 30, y);
-            Hit h = hit(("##ln" + std::to_string(i)).c_str(), p, ImVec2(size.x - 60, hs[i] - gap / 2));
+            ImFont* f = a ? fa : F_.regular;
+            ImVec2 ts = measureLit(f, fs, s, colW);
+            ImVec2 p(center ? pos.x + (size.x - ts.x) / 2 : pos.x + 30, y);
+            Hit h = hit(("##ln" + std::to_string(i)).c_str(), ImVec2(pos.x + 30, y), ImVec2(colW, hs[i] - gap / 2));
             if (h.hovered) al = std::max(al, 0.85f);
-            if (a) glow(dl, ImVec2(pos.x + size.x / 2, y + ts.y / 2), std::min(size.x * 0.5f, 220.f), pal_.acc, 0.05f, 6);
-            drawText(dl, f, fs, p, a ? alpha(pal_.acc, al) : white(al), s, size.x - 60);
+            if (a) glow(dl, ImVec2(pos.x + size.x / 2, y + ts.y / 2), std::min(size.x * 0.5f, 220.f), lyHi(), 0.05f, 6);
+            const ImU32 lc = a ? alpha(lyHi(), al) : white(al);
+            if (a && anim != 4 && lySweepOn()) {  // текущая строка заливается по буквам по мере пения
+                const float kk = anim == 0 ? 1.f : lineAnimK(static_cast<int>(i), cur, t + L.offset, anim);
+                drawSweptLine(dl, f, fs, pos.x, size.x, y, center, s, colW, ts.y, anim, kk, lineFill(cur, t + L.offset), al, lyHi());
+            } else if (center && ts.y > fs * 1.6f && anim != 4) {  // длинная строка: каждый ряд по центру
+                const auto rws = wrapRows(f, fs, s, colW);
+                const float kk = anim == 0 ? 1.f : lineAnimK(static_cast<int>(i), cur, t + L.offset, anim);
+                float ry = y;
+                for (const std::string& r : rws) {
+                    const float rw = measureLit(f, fs, r).x;
+                    const ImVec2 rp(pos.x + (size.x - rw) / 2, ry);
+                    if (anim == 0) drawLit(dl, f, fs, rp, lc, r);
+                    else animText(dl, f, fs, rp, lc, r, anim, kk, 0.f, false, anim == 1);
+                    ry += ts.y / static_cast<float>(rws.size());
+                }
+            } else if (anim == 0) drawLit(dl, f, fs, p, lc, s, colW);
+            else animText(dl, f, fs, p, lc, s, anim, lineAnimK(static_cast<int>(i), cur, t + L.offset, anim), colW, false, anim == 1);
+            float sy = y + ts.y + 3.f;
+            auto drawSub = [&](const std::string* sub, float a2) {
+                if (!sub) return;
+                const ImVec2 ss = measureLit(F_.regular, fsS, *sub, colW);
+                drawLit(dl, F_.regular, fsS, ImVec2(center ? pos.x + (size.x - ss.x) / 2 : pos.x + 30, sy), white(a2), *sub, colW);
+                sy += ss.y + 3.f;
+            };
+            drawSub(subRom(i), al * (a ? 0.7f : 0.6f));
+            drawSub(subTr(i), al * (a ? 0.92f : 0.7f));
             if (h.clicked && L.data.lines[i].t >= 0) {
                 double base0 = app_.segment.hasLimit && !app_.segment.preview ? app_.segment.limS : 0.0;
                 app_.seek(std::max(0.0, L.data.lines[i].t + L.offset - base0));
@@ -390,10 +442,22 @@ void Ui::drawFull() {
     if (fullFocus_ && modal_ == Modal::None) { ImGui::SetWindowFocus(); fullFocus_ = false; }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // свой фон поверх основного: плотная заливка и два цветных пятна
-    dl->AddRectFilled(ImVec2(0, 0), W_, alpha(pal_.bg, glass_ ? 0.12f : 0.985f));
+    float ch = 0, cs = 0;
+    const bool tinted = setting("coverBg", true) && !lightTheme() && !glass_ && app_.cur && coverTintOf(*app_.cur, ch, cs);
+    if (tinted) {  // цвет фона плавно переезжает к цвету обложки новой песни
+        if (fullHue_ < 0.f) fullHue_ = ch;
+        fullHue_ = std::fmod(fullHue_ + hueDist(fullHue_, ch) * (1.f - std::exp(-3.f * dt_)) + 360.f, 360.f);
+        fullSat_ += (cs - fullSat_) * (1.f - std::exp(-3.f * dt_));
+    }
+    dl->AddRectFilled(ImVec2(0, 0), W_, tinted ? u32(hsl(fullHue_, std::clamp(fullSat_, 0.35f, 0.8f), 0.085f)) : alpha(pal_.bg, glass_ ? 0.12f : 0.985f));
     if (drawCustomBg(dl)) {  // свой фон и в проигрывателе; поверх него затемнение, чтобы текст читался
         const float dim = std::max(0.35f, std::clamp(static_cast<float>(app_.lib.getNum("bgDim", 0)), 0.f, 0.85f));
         dl->AddRectFilled(ImVec2(0, 0), W_, IM_COL32(0, 0, 0, static_cast<int>(255 * dim)));
+    } else if (tinted) {
+        Palette pp = pal_;
+        pp.hue = fullHue_;
+        pp.sat = std::clamp(fullSat_ + 0.15f, 0.5f, 0.95f);
+        drawBlobs(dl, W_, setting("calm", false) ? 0.f : time_, pp, 0.5f);
     } else if (setting("blobs", true)) drawBlobs(dl, W_, setting("calm", false) ? 0.f : time_, pal_, lightTheme() ? 0.10f : 0.38f);
 
     if (!app_.cur) { ImGui::End(); ImGui::PopStyleVar(3); return; }

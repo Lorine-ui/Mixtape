@@ -414,6 +414,8 @@ void Ui::miniLyrics(const Track& t, ImVec2 pos, ImVec2 size) {
     if (!lines.empty()) {
         const double base = app_.segment.hasLimit && !app_.segment.preview ? app_.segment.limS : 0.0;
         const int cur = app_.lyricLineAt(app_.position() + base);
+        const int anim = lyricAnim();
+        stepLyricAnim(cur, static_cast<int>(lines.size()), anim);
         std::vector<float> ys(lines.size()), hs(lines.size());
         float total = 0;
         for (std::size_t i = 0; i < lines.size(); ++i) {
@@ -431,8 +433,11 @@ void Ui::miniLyrics(const Track& t, ImVec2 pos, ImVec2 size) {
             // половинки строк у краёв не рисуем (текущую — всегда)
             if (static_cast<int>(i) != cur && (y < pos.y - 2.f || y + hs[i] - 8.f > pos.y + size.y)) continue;
             const bool a = static_cast<int>(i) == cur;
-            drawText(dl, a ? F_.bold : F_.regular, a ? fs : fs * 0.82f, ImVec2(pos.x, y), a ? (lightTheme() ? white(1.f) : pal_.acc) : white(0.42f),
-                     lines[i].text.empty() ? "♪" : lines[i].text, size.x);
+            const ImU32 lc = a ? (lightTheme() ? white(1.f) : pal_.acc) : white(0.42f);
+            const std::string ls = lines[i].text.empty() ? "♪" : lines[i].text;
+            if (anim == 0) drawText(dl, a ? F_.bold : F_.regular, a ? fs : fs * 0.82f, ImVec2(pos.x, y), lc, ls, size.x);
+            else animText(dl, a ? F_.bold : F_.regular, a ? fs : fs * 0.82f, ImVec2(pos.x, y), lc, ls, anim,
+                          lineAnimK(static_cast<int>(i), cur, app_.position() + base + L.offset, anim), size.x, false, anim == 1);
         }
         dl->PopClipRect();
     } else if (!L.data.plain.empty()) {  // без отметок времени: листается колёсиком

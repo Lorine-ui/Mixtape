@@ -1,10 +1,13 @@
+#include <cctype>
 #include "app.hpp"
 #include "dupes.hpp"
+#include "sha256.hpp"
 #include "version.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <set>
 
@@ -140,7 +143,7 @@ void App::shutdown() {
 }
 
 void App::saveLyricsCache() {
-    while (lyCache_.size() > 150) lyCache_.erase(lyCache_.begin());
+    while (lyCache_.size() > 400) lyCache_.erase(lyCache_.begin());
     Json j = Json::object();
     for (auto& kv : lyCache_) j.set(kv.first, toJson(kv.second));
     writeFileAtomic((P(dataDir) / "lyrics_cache.json").u8string(), j.dump());
@@ -293,6 +296,40 @@ void App::openView(ViewKind v, const std::string& playlistId) {
             if (!lib.has(r->track.id)) cache_[r->track.id] = r->track;
 }
 
+std::vector<App::Follow> App::follows() const {
+    std::vector<Follow> out;
+    for (const Json& j : lib.settings["follows"].items()) out.push_back({j["n"].asStr(), j["c"].asStr()});
+    return out;
+}
+
+bool App::isFollowing(const std::string& name) const {
+    const std::string k = lower(trim(name));
+    for (const Follow& f : follows()) if (lower(trim(f.name)) == k) return true;
+    return false;
+}
+
+void App::setFollow(const std::string& name, const std::string& cover, bool on, bool quiet) {
+    const std::string k = lower(trim(name));
+    if (k.empty()) return;
+    Json arr = Json::array();
+    for (const Follow& f : follows()) {
+        if (lower(trim(f.name)) == k) continue;
+        Json o = Json::object();
+        o.set("n", Json(f.name));
+        o.set("c", Json(f.cover));
+        arr.push(o);
+    }
+    if (on) {
+        Json o = Json::object();
+        o.set("n", Json(name));
+        o.set("c", Json(cover));
+        arr.push(o);
+    }
+    lib.set("follows", arr);
+    touch();
+    if (!quiet) toast((on ? "Вы подписались на " : "Вы отписались от ") + name);
+}
+
 void App::openArtist(const std::string& names, bool strict) {
     const std::string name = firstArtist(names);
     if (name.empty()) return;
@@ -321,6 +358,10 @@ void App::openArtist(const std::string& names, bool strict) {
             }
             artist.name = pg.name;
             artist.cover = pg.cover;
+            if (!pg.cover.empty() && isFollowing(pg.name)) {  // у подписки обложка всегда свежая
+                for (const Follow& f : follows())
+                    if (lower(trim(f.name)) == lower(trim(pg.name)) && f.cover != pg.cover) setFollow(pg.name, pg.cover, true, true);
+            }
             artist.songs = pg.songs;
             artist.albums = pg.albums;
             artist.singles = pg.singles;
@@ -365,7 +406,8 @@ std::vector<const Track*> App::currentList() const {
     const std::string q = lower(trim(listFilter));
     if (!q.empty())
         out.erase(std::remove_if(out.begin(), out.end(), [&](const Track* t) {
-            return lower(t->title).find(q) == std::string::npos && lower(t->artist).find(q) == std::string::npos;
+            return lower(t->title).find(q) == std::string::npos && lower(t->artist).find(q) == std::string::npos &&
+                   !(q.size() >= 4 && lyricsHas(*t, q));
         }), out.end());
     const int sort = static_cast<int>(lib.getNum("listSort", 0));
     if (sort == 1 || sort == 2) {
@@ -460,20 +502,95 @@ void App::addShared(const std::string& text) {
 
 void App::checkUpdates() {
     if (!online || !lib.getBool("updates", true)) return;
-    async([this] {
-        std::string tag;
+    if (!updating && updateFile_.empty()) { std::error_code ec; fs::remove_all(P(dataDir + "/update"), ec); }  // остатки прошлого обновления
+    const std::string asset = platform.updateAsset;
+    async([this, asset] {
+        std::string tag, url, sha;
         try {
             HttpOptions o;
             o.headers = {{"User-Agent", "Mixtape"}, {"Accept", "application/vnd.github+json"}};
             o.timeoutMs = 12000;
             o.maxBytes = 2u << 20;
             const HttpResponse r = http_->request(kReleaseApi, o);
-            if (r.ok()) tag = Json::parse(r.body)["tag_name"].asStr();
+            if (r.ok()) {
+                const Json j = Json::parse(r.body);
+                tag = j["tag_name"].asStr();
+                for (const Json& a : j["assets"].items()) {
+                    if (asset.empty() || a["name"].asStr() != asset) continue;
+                    url = a["browser_download_url"].asStr();
+                    sha = lower(a["digest"].asStr());
+                }
+            }
         } catch (const std::exception&) {}
-        post([this, tag] {
+        // ставим только то, что лежит в релизах этого проекта на GitHub и имеет контрольную сумму
+        if (url.rfind("https://github.com/Lorine-ui/Mixtape/releases/download/", 0) != 0) url.clear();
+        if (sha.rfind("sha256:", 0) == 0) sha = sha.substr(7); else sha.clear();
+        post([this, tag, url, sha] {
             if (tag.empty() || !newerVersion(tag, kVersion) || tag == newVersion) return;
             newVersion = tag;
+            updateUrl_ = url;
+            updateSha_ = sha;
+            updateFile_.clear();
             toast("Вышла новая версия Mixtape: " + tag);
+        });
+    });
+}
+
+std::string App::updateLabel() const {
+    if (updating) return "Скачиваю обновление… " + std::to_string(static_cast<int>(updateProg.load() * 100.f)) + "%";
+    return "Скачать новую версию " + newVersion;
+}
+
+// Одно нажатие: скачать файл новой версии, сверить сумму с указанной на GitHub и дать системе поставить.
+// Не получилось (нет суммы, нельзя писать в папку программы…) — просто открывается страница загрузки.
+void App::installUpdate() {
+    if (updating) return;
+    auto fallback = [this] { if (platform.openUrl) platform.openUrl(kReleasePage); };
+    if (!platform.installUpdate || updateUrl_.empty() || updateSha_.size() != 64) { fallback(); return; }
+    std::error_code ec;
+    if (!updateFile_.empty() && fs::exists(P(updateFile_), ec)) {  // уже скачано (например, ждали разрешения на установку)
+        const std::string msg = platform.installUpdate(updateFile_);
+        if (!msg.empty()) toast(msg, 7);
+        return;
+    }
+    updating = true;
+    updateProg = 0;
+    const std::string url = updateUrl_, sha = updateSha_;
+    const std::string dir = dataDir + "/update";
+    const std::string path = dir + "/" + platform.updateAsset;
+    async([this, url, sha, dir, path] {
+        std::string fail;
+        try {
+            HttpOptions o;
+            o.headers = {{"User-Agent", "Mixtape"}};
+            o.timeoutMs = 60000;
+            o.maxBytes = 160u << 20;
+            o.progress = [this](std::size_t got, std::size_t total) {
+                if (total) updateProg = static_cast<float>(got) / static_cast<float>(total);
+            };
+            const HttpResponse r = http_->request(url, o);
+            if (!r.ok() || r.body.size() < (1u << 20)) {
+                fail = "Не получилось скачать обновление";
+            } else if (sha256Hex(r.body) != sha) {
+                fail = "Файл обновления не прошёл проверку, поэтому я его не ставлю";
+            } else {
+                std::error_code e2;
+                fs::remove_all(P(dir), e2);
+                fs::create_directories(P(dir), e2);
+                std::ofstream out(P(path), std::ios::binary);
+                out.write(r.body.data(), static_cast<std::streamsize>(r.body.size()));
+                out.close();
+                if (!out) fail = "Не получилось скачать обновление";
+            }
+        } catch (const std::exception&) {
+            fail = "Не получилось скачать обновление";
+        }
+        post([this, fail, path] {
+            updating = false;
+            if (!fail.empty()) { toast(fail, 6); return; }
+            updateFile_ = path;
+            const std::string msg = platform.installUpdate(path);
+            if (!msg.empty()) toast(msg, 7);
         });
     });
 }
@@ -1091,9 +1208,14 @@ void App::loadRecs(bool force) {
     if (recsLoading || (!force && !recs.empty()) || !online) return;
     std::vector<Track> seeds;
     std::set<std::string> used;
+    std::set<std::string> seedArtists;
+    bool strict = true;  // сначала берём исполнителей, по которым не подбирали в прошлый раз, и каждого не больше одного раза
     auto take = [&](const Track& t) {
         if (seeds.size() >= 6 || used.count(t.id) || t.source == "local") return;
+        const std::string ak = lower(trim(t.artist));
+        if (strict && !ak.empty() && (lastSeedArtists_.count(ak) || seedArtists.count(ak))) return;
         used.insert(t.id);
+        seedArtists.insert(ak);
         seeds.push_back(t);
     };
     std::vector<Track> top;
@@ -1105,43 +1227,71 @@ void App::loadRecs(bool force) {
     std::shuffle(mine.begin(), mine.end(), rng);
     for (std::size_t i = 0; i < top.size() && seeds.size() < 3; ++i) take(top[i]);
     for (auto& t : mine) take(t);
+    if (seeds.size() < 4) {  // исполнителей мало — берём и тех, по кому уже подбирали
+        strict = false;
+        for (std::size_t i = 0; i < top.size() && seeds.size() < 3; ++i) take(top[i]);
+        for (auto& t : mine) take(t);
+    }
+    lastSeedArtists_.clear();
+    for (auto& t : seeds) lastSeedArtists_.insert(lower(trim(t.artist)));
     if (seeds.empty()) {
         if (pendingTaste_) { pendingTaste_ = false; }
         return;
     }
     std::set<std::string> known = seenRandom_;
     for (auto& kv : lib.tracks) known.insert(kv.first);
+    const std::set<std::string> shown = shownRecs_;
     bool sc = lib.srcOn("soundcloud"), au = lib.srcOn("audius");
     recsLoading = true;
-    async([this, seeds, known, sc, au] {
+    async([this, seeds, known, shown, sc, au] {
         std::vector<Track> got;
         std::vector<std::string> basis;
         for (const Track& s : seeds) {
             std::vector<Track> part;
             if (s.source == "soundcloud" && sc) {
-                try { part = net_->scRelated(s.ref, 15); } catch (const std::exception&) {}
+                try { part = net_->scRelated(s.ref, 30); } catch (const std::exception&) {}
             }
             if (part.size() < 5 && !trim(s.artist).empty()) {
-                if (sc) { try { for (auto& x : net_->scSearch(s.artist, 8)) part.push_back(x); } catch (const std::exception&) {} }
-                if (au) { try { for (auto& x : net_->audiusSearch(s.artist, 8)) part.push_back(x); } catch (const std::exception&) {} }
+                if (sc) { try { for (auto& x : net_->scSearch(s.artist, 20)) part.push_back(x); } catch (const std::exception&) {} }
+                if (au) { try { for (auto& x : net_->audiusSearch(s.artist, 20)) part.push_back(x); } catch (const std::exception&) {} }
             }
             if (!part.empty() && !trim(s.artist).empty()) basis.push_back(trim(s.artist));
             got.insert(got.end(), part.begin(), part.end());
         }
         // уже знакомое, совсем короткое и повторы (та же песня с другого аккаунта) — убираем
         std::set<std::string> ids, names;
-        std::vector<Track> out;
+        std::vector<Track> fresh, again;  // ещё не показанные и показанные раньше
         for (auto& t : got) {
             if (known.count(t.id) || ids.count(t.id) || (t.dur > 0 && t.dur < 45)) continue;
             std::string nk = lower(trim(t.artist)) + "|" + lower(trim(t.title));
             if (names.count(nk)) continue;
             ids.insert(t.id);
             names.insert(nk);
-            out.push_back(t);
+            (shown.count(t.id) ? again : fresh).push_back(t);
         }
         std::mt19937 r2(std::random_device{}());
+        std::shuffle(fresh.begin(), fresh.end(), r2);
+        std::shuffle(again.begin(), again.end(), r2);
+        // от одного исполнителя не больше пяти песен: подборка не должна состоять из одного артиста
+        std::vector<Track> out;
+        std::set<std::string> in;
+        std::map<std::string, int> perArtist;
+        auto fill = [&](const std::vector<Track>& src, int cap) {
+            for (auto& t : src) {
+                if (out.size() >= 60) break;
+                if (in.count(t.id)) continue;
+                const std::string ak = lower(trim(t.artist));
+                int& n = perArtist[ak];
+                if (!ak.empty() && n >= cap) continue;
+                ++n;
+                in.insert(t.id);
+                out.push_back(t);
+            }
+        };
+        fill(fresh, 5);
+        if (out.size() < 20) fill(fresh, 100);   // новых мало — снимаем ограничение по исполнителю
+        if (out.size() < 12) fill(again, 100);   // совсем мало — лучше повтор, чем пустая страница
         std::shuffle(out.begin(), out.end(), r2);
-        if (out.size() > 60) out.resize(60);
         post([this, out, basis] {
             recsLoading = false;
             bool wanted = pendingTaste_;
@@ -1152,7 +1302,7 @@ void App::loadRecs(bool force) {
                 return;
             }
             recs = out;
-            for (auto& t : recs) cache_[t.id] = t;
+            for (auto& t : recs) { cache_[t.id] = t; shownRecs_.insert(t.id); }
             std::vector<std::string> uniq;
             for (auto& b : basis) {
                 bool dup = false;
@@ -1624,28 +1774,128 @@ void App::loadLyrics(bool force) {
     auto off = lib.lyOff.find(key);
     ly.offset = off == lib.lyOff.end() ? 0 : off->second;
     ly.message.clear();
+    ly.transTried.clear();
+    ly.transBusy = false;
+    const int token = ++lyToken_;
+    const std::string title = cur->lyricTitle(), artist = cur->lyricArtist();
+    const double dur = cur->dur > 0 ? cur->dur : player.duration();
     auto own = lib.lyrics.find(key);
     if (own != lib.lyrics.end()) { ly.data = own->second; ly.loading = false; return; }
     auto c = lyCache_.find(key);
-    if (!force && c != lyCache_.end()) { ly.data = c->second; ly.loading = false; if (ly.data.empty()) ly.message = "Текст не найден"; return; }
+    if (!force && c != lyCache_.end()) {
+        ly.data = c->second;
+        ly.loading = false;
+        if (ly.data.empty()) ly.message = "Текст не найден";
+        if (!ly.data.wordsTried) upgradeWords(key, title, artist, dur, token);
+        return;
+    }
     ly.loading = true;
     ly.data = Lyrics();
-    int token = ++lyToken_;
-    std::string title = cur->lyricTitle(), artist = cur->lyricArtist();
-    double dur = cur->dur > 0 ? cur->dur : player.duration();
     async([this, key, title, artist, dur, token] {
         Lyrics l;
         std::string err;
         try { l = net_->findLyrics(title, artist, dur); } catch (const std::exception& e) { err = e.what(); }
-        post([this, key, l, err, token] {
+        post([this, key, title, artist, dur, l, err, token] {
             if (token != lyToken_ || ly.key != key) return;
             ly.loading = false;
             if (!err.empty()) { ly.message = "Не удалось загрузить: " + err; return; }
             ly.data = l;
             if (l.empty()) ly.message = "Текст не найден. Можно вставить свой";
             else { lyCache_[key] = l; lyCacheDirty_ = true; }
+            upgradeWords(key, title, artist, dur, token);  // пословные метки подтянутся следом, показывать текст не ждём
         });
     });
+}
+
+// Ищет строки с точными метками по словам (Netease). Подменяет строки, только если они сходятся с найденными по числу.
+void App::upgradeWords(const std::string& key, const std::string& title, const std::string& artist, double dur, int token) {
+    if (!lib.getBool("lyWords", true)) return;
+    async([this, key, title, artist, dur, token] {
+        Lyrics n;
+        bool ok = true;
+        try { n = net_->findWordLyrics(title, artist, dur); } catch (const std::exception&) { ok = false; }
+        post([this, key, n, ok, token] {
+            if (!ok || token != lyToken_ || ly.key != key) return;  // сеть подвела: попробуем при следующем открытии
+            Lyrics base = ly.data;
+            base.wordsTried = true;
+            bool changed = false;
+            if (!n.lines.empty()) {
+                const std::size_t a = base.lines.size(), b = n.lines.size(), diff = a > b ? a - b : b - a;
+                if (a == 0 || diff <= std::max<std::size_t>(3, a / 4)) {
+                    base.lines = n.lines;
+                    base.src = n.src;
+                    base.trans.clear();
+                    base.transLang.clear();
+                    changed = true;
+                }
+            }
+            ly.data = base;
+            if (changed) { ly.message.clear(); ly.transTried.clear(); }
+            if (!base.empty() && !lib.lyrics.count(key)) { lyCache_[key] = base; lyCacheDirty_ = true; }
+        });
+    });
+}
+
+bool App::lyricsNeedTrans() const {
+    if (ly.loading || ly.data.lines.empty()) return false;
+    const std::string tl = lib.getStr("lang", "ru");
+    return ly.data.trans.size() != ly.data.lines.size() || ly.data.transLang != tl;
+}
+
+// Перевод строк на язык приложения. Один раз на песню и язык; результат сохраняется вместе с текстом.
+void App::translateLyrics() {
+    if (ly.transBusy || ly.data.lines.empty()) return;
+    std::string tl = lib.getStr("lang", "ru");
+    if (tl.empty()) tl = "ru";
+    const std::string tag = ly.key + "|" + tl;
+    if (ly.transTried == tag) return;
+    ly.transTried = tag;
+    std::vector<std::string> lines;
+    std::size_t cyr = 0, lat = 0;
+    for (const auto& l : ly.data.lines) {
+        lines.push_back(l.text);
+        for (unsigned char ch : l.text) { if (ch == 0xD0 || ch == 0xD1) ++cyr; else if (std::isalpha(ch)) ++lat; }
+    }
+    if ((tl == "ru" || tl == "uk") && cyr > lat * 2) return;  // песня уже на этом языке
+    ly.transBusy = true;
+    const int token = lyToken_;
+    const std::string key = ly.key;
+    async([this, lines, tl, key, token] {
+        std::vector<std::string> out;
+        std::string err;
+        try { out = net_->translateLines(lines, tl); } catch (const std::exception& e) { err = e.what(); }
+        post([this, out, tl, key, err, token] {
+            if (token != lyToken_ || ly.key != key) return;
+            ly.transBusy = false;
+            if (!err.empty()) { toast("Перевод недоступен: " + err); return; }
+            if (out.size() != ly.data.lines.size()) return;
+            ly.data.trans = out;
+            ly.data.transLang = tl;
+            auto own = lib.lyrics.find(key);
+            if (own != lib.lyrics.end()) { own->second.trans = out; own->second.transLang = tl; touch(); }
+            else if (!ly.data.empty()) { lyCache_[key] = ly.data; lyCacheDirty_ = true; }
+        });
+    });
+}
+
+// Слова из песни: ищем только в уже загруженных текстах (своих и тех, что открывались в плеере).
+bool App::lyricsHas(const Track& t, const std::string& q) const {
+    const std::string key = lyricKey(t);
+    const Lyrics* l = nullptr;
+    auto o = lib.lyrics.find(key);
+    if (o != lib.lyrics.end()) l = &o->second;
+    else { auto c = lyCache_.find(key); if (c != lyCache_.end()) l = &c->second; }
+    if (!l) return false;
+    const std::size_t sig = l->lines.size() * 7 + l->plain.size();
+    auto& e = lyLower_[key];
+    if (e.second.empty() || e.first != sig) {
+        std::string all;
+        for (const auto& ln : l->lines) all += ln.text + "\n";
+        all += l->plain;
+        e = {sig, lower(all)};
+        if (e.second.empty()) e.second = "\n";
+    }
+    return e.second.find(q) != std::string::npos;
 }
 
 void App::setOwnLyrics(const std::string& text) {

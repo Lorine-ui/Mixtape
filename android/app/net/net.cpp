@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <cmath>
+#include <cctype>
 #include "net.hpp"
 
 #include <algorithm>
@@ -779,6 +782,126 @@ Lyrics Net::findLyrics(const std::string& title, const std::string& artist, doub
     }
     if (!answered && !lastErr.empty()) fail(lastErr);
     return {};
+}
+
+// ---------- пословные тексты и перевод ----------
+namespace {
+std::string normKey(const std::string& s) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (c >= 0x80) o += static_cast<char>(c);
+        else if (std::isalnum(c)) o += static_cast<char>(std::tolower(c));
+    }
+    return o;
+}
+std::string htmlDecodeBasic(std::string s) {
+    static const std::pair<const char*, const char*> m[] = {{"&#39;", "'"}, {"&quot;", "\""}, {"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}};
+    for (const auto& p : m) {
+        const std::string a = p.first, b = p.second;
+        for (std::size_t pos = 0; (pos = s.find(a, pos)) != std::string::npos; pos += b.size()) s.replace(pos, a.size(), b);
+    }
+    return s;
+}
+}  // namespace
+
+Lyrics Net::findWordLyrics(const std::string& title, const std::string& artist, double dur) {
+    auto vs = lyricVariants(title.substr(0, 200), artist.substr(0, 200));
+    if (vs.size() > 2) vs.resize(2);
+    HttpOptions o;
+    o.headers = {{"User-Agent", "Mozilla/5.0"}, {"Referer", "https://music.163.com/"}};
+    o.timeoutMs = 9000;
+    for (const auto& c : vs) {
+        const std::string q = c.artist.empty() ? c.title : c.artist + " " + c.title;
+        HttpResponse r = http_.request("https://music.163.com/api/search/get?type=1&limit=6&s=" + urlEncode(q), o);
+        if (!r.ok()) fail("Сервис текстов (Netease) ответил ошибкой " + std::to_string(r.status));
+        Json root = parseJsonBody(r.body);
+        const std::string tq = normKey(c.title), aq = normKey(c.artist);
+        long long bestId = 0;
+        int bestScore = 0;
+        for (const auto& sg : root["result"]["songs"].items()) {
+            const std::string tn = normKey(sg["name"].asStr());
+            int sc = 0;
+            if (!tn.empty() && tn == tq) sc += 5;
+            else if (!tn.empty() && !tq.empty() && (tn.find(tq) != std::string::npos || tq.find(tn) != std::string::npos)) sc += 3;
+            else continue;
+            for (const auto& ar : sg["artists"].items()) {
+                const std::string an = normKey(ar["name"].asStr());
+                if (!aq.empty() && !an.empty() && (an.find(aq) != std::string::npos || aq.find(an) != std::string::npos)) { sc += 3; break; }
+            }
+            const double sd = sg["duration"].asNum() / 1000.0;
+            if (dur > 0 && sd > 0) {
+                const double d = std::abs(sd - dur);
+                if (d <= 3) sc += 3; else if (d <= 8) sc += 1; else if (d > 15) continue;
+            }
+            if (sc > bestScore) { bestScore = sc; bestId = static_cast<long long>(sg["id"].asNum()); }
+        }
+        if (bestId == 0 || bestScore < 6) continue;
+        HttpResponse l = http_.request("https://music.163.com/api/song/lyric?lv=-1&kv=-1&tv=-1&yv=-1&id=" + std::to_string(bestId), o);
+        if (!l.ok()) fail("Сервис текстов (Netease) ответил ошибкой " + std::to_string(l.status));
+        Json lj = parseJsonBody(l.body);
+        Lyrics out;
+        out.name = c.title;
+        out.artist = c.artist;
+        out.src = "Netease";
+        out.lines = parseNeteaseYrc(lj["yrc"]["lyric"].asStr());
+        if (out.lines.empty()) {
+            out.lines = parseLrc(lj["lrc"]["lyric"].asStr());
+            while (!out.lines.empty() && out.lines.front().t < 10.0 &&
+                   (out.lines.front().text.find(" : ") != std::string::npos || out.lines.front().text.find("\xEF\xBC\x9A") != std::string::npos))
+                out.lines.erase(out.lines.begin());
+        }
+        if (!out.lines.empty()) return out;
+    }
+    return {};
+}
+
+// Построчный перевод через открытый сервис MyMemory (язык оригинала определяется сам). Бросает при ошибке или лимите.
+std::vector<std::string> Net::translateLines(const std::vector<std::string>& lines, const std::string& target) {
+    std::vector<std::string> out(lines.size());
+    HttpOptions o;
+    o.headers = {{"User-Agent", kAppUA}};
+    o.timeoutMs = 12000;
+    int calls = 0;
+    auto ask = [&](const std::string& q) {
+        if (++calls > 80) fail("Слишком длинный текст для перевода");
+        HttpResponse r = http_.request("https://api.mymemory.translated.net/get?q=" + urlEncode(q) + "&langpair=" + urlEncode("Autodetect|" + target), o);
+        if (r.status == 429) fail("Дневной лимит перевода исчерпан, попробуйте позже");
+        if (!r.ok()) fail("Сервис перевода ответил ошибкой " + std::to_string(r.status));
+        Json j = parseJsonBody(r.body);
+        const Json& st = j["responseStatus"];
+        const double code = st.isString() ? std::atof(st.asStr().c_str()) : st.asNum(200);
+        std::string tt = htmlDecodeBasic(j["responseData"]["translatedText"].asStr());
+        if (code == 429 || tt.find("MYMEMORY WARNING") != std::string::npos) fail("Дневной лимит перевода исчерпан, попробуйте позже");
+        if (code != 200) fail("Сервис перевода не смог перевести текст");
+        return tt;
+    };
+    std::size_t i = 0;
+    while (i < lines.size()) {
+        std::string chunk;
+        std::vector<std::size_t> idx;
+        while (i < lines.size()) {
+            const std::string& l = lines[i];
+            if (l.empty() || l.size() > 420) { ++i; continue; }
+            if (!idx.empty() && chunk.size() + l.size() + 1 > 420) break;
+            chunk += (idx.empty() ? "" : "\n") + l;
+            idx.push_back(i++);
+        }
+        if (idx.empty()) break;
+        std::vector<std::string> parts;
+        const std::string tt = ask(chunk);
+        for (std::size_t p = 0; p <= tt.size();) {
+            const std::size_t nl = tt.find('\n', p);
+            parts.push_back(tt.substr(p, nl == std::string::npos ? std::string::npos : nl - p));
+            if (nl == std::string::npos) break;
+            p = nl + 1;
+        }
+        if (parts.size() == idx.size()) {
+            for (std::size_t k = 0; k < idx.size(); ++k) out[idx[k]] = trim(parts[k]);
+        } else {  // сервис слил строки: переводим по одной, чтобы не сбить соответствие
+            for (std::size_t k : idx) out[k] = trim(ask(lines[k]));
+        }
+    }
+    return out;
 }
 
 // ---------- поиск по всем источникам и перенос ----------

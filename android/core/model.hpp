@@ -55,9 +55,15 @@ struct Playlist {
 Json toJson(const Playlist& p);
 Playlist playlistFromJson(const Json& j);
 
+struct LyricWord {
+    double t = 0, d = 0;  // начало и длительность, секунды
+    std::string text;
+};
+
 struct LyricLine {
     double t = 0;
     std::string text;
+    std::vector<LyricWord> words;  // если есть — подсветка идёт по словам, а не «примерно»
 };
 
 struct Lyrics {
@@ -65,6 +71,9 @@ struct Lyrics {
     bool instrumental = false;
     std::vector<LyricLine> lines;  // с отметками времени
     std::string plain;             // без синхронизации
+    std::vector<std::string> trans;  // перевод по строкам (того же размера, что lines)
+    std::string transLang;
+    bool wordsTried = false;         // искали ли пословные метки
     bool empty() const { return lines.empty() && plain.empty() && !instrumental; }
 };
 Json toJson(const Lyrics& l);

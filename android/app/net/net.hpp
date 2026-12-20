@@ -84,6 +84,10 @@ public:
     // ---- тексты ----
     // Пустой результат (empty()) означает «текста нет». Бросает, только если ни один сервис не ответил.
     Lyrics findLyrics(const std::string& title, const std::string& artist, double dur);
+    // Строки с пословными метками времени (Netease). Пусто, если не нашлось; бросает при сетевой ошибке.
+    Lyrics findWordLyrics(const std::string& title, const std::string& artist, double dur);
+    // Перевод строк на язык target (ru, en, …); результат того же размера, пустые строки остаются пустыми.
+    std::vector<std::string> translateLines(const std::vector<std::string>& lines, const std::string& target);
 
     // ---- переносы ----
     std::optional<Track> matchTrack(const ListItem& item, const Library& lib);

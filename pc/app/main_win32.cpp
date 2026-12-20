@@ -30,6 +30,7 @@
 #include <filesystem>
 
 #include "app.hpp"
+#include "version.hpp"
 #include "i18n.hpp"
 #include "discord_config.hpp"
 #include "discord_win32.hpp"
@@ -822,8 +823,31 @@ std::string readFontFile(HINSTANCE inst, const std::string& dataDir, mx::ui::Fon
 
 }  // namespace
 
+// Второй запуск после скачивания обновления: ждём, пока закроется прежняя копия, кладём себя на её место и открываем её.
+static int finishUpdate(const wchar_t* pidText, const std::wstring& target) {
+    if (HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(wcstoul(pidText, nullptr, 10)))) {
+        WaitForSingleObject(h, 30000);
+        CloseHandle(h);
+    }
+    wchar_t self[MAX_PATH * 2];
+    GetModuleFileNameW(nullptr, self, MAX_PATH * 2);
+    for (int i = 0; i < 60; ++i) {  // прежний файл ещё может быть занят, пока система его отпускает
+        if (CopyFileW(self, target.c_str(), FALSE)) break;
+        Sleep(500);
+    }
+    const std::size_t cut = target.find_last_of(L"\\/");
+    const std::wstring dir = cut == std::wstring::npos ? L"" : target.substr(0, cut);
+    ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv && argc >= 4 && std::wstring(argv[1]) == L"--finish-update") return finishUpdate(argv[2], argv[3]);
+    }
 
     // одна копия на одну папку данных: спрятанный к часам Mixtape при новом запуске просто показывается
     const std::wstring once = L"Local\\Mixtape-" + std::to_wstring(std::hash<std::string>{}(appDataDir()));
@@ -944,6 +968,32 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     };
     pf.openUrl = [](const std::string& url) {
         ShellExecuteW(nullptr, L"open", toWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    };
+    pf.updateAsset = "Mixtape.exe";
+    pf.installUpdate = [hwnd](const std::string& path) -> std::string {
+        wchar_t self[MAX_PATH * 2];
+        GetModuleFileNameW(nullptr, self, MAX_PATH * 2);
+        const std::wstring exe = self;
+        const std::wstring dir = exe.substr(0, exe.find_last_of(L"\\/"));
+        // рядом с программой должно быть можно писать (в «Program Files» без прав — нельзя)
+        HANDLE probe = CreateFileW((dir + L"\\.mixtape-write-test").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (probe == INVALID_HANDLE_VALUE) {
+            ShellExecuteW(nullptr, L"open", toWide(mx::kReleasePage).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return "Здесь нельзя заменить программу. Скачайте новую версию вручную";
+        }
+        CloseHandle(probe);
+        const std::wstring np = toWide(path);
+        std::wstring cmd = L"\"" + np + L"\" --finish-update " + std::to_wstring(GetCurrentProcessId()) + L" \"" + exe + L"\"";
+        const std::wstring wd = np.substr(0, np.find_last_of(L"\\/"));
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, wd.c_str(), &si, &pi))
+            return "Не удалось запустить обновление";
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        quitApp(hwnd);  // сохраняет библиотеку и закрывается; новая копия сама встанет на место и откроется
     };
     pf.pickImage = [hwnd] {
         auto r = pickFiles(hwnd, false, L"Картинка или GIF\0*.gif;*.png;*.jpg;*.jpeg;*.bmp\0Все файлы\0*.*\0", false, L"");

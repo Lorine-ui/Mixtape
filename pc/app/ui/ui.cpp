@@ -851,7 +851,7 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     dl = ImGui::GetWindowDrawList();
     y = ImGui::GetCursorScreenPos().y;
     // в невысоком окне пункты становятся плотнее, чтобы под ними оставалось место хотя бы трём плейлистам
-    const float step = std::clamp((bottom - y - 200.f) / 11.f, 32.f, 44.f);
+    const float step = std::clamp((bottom - y - 200.f) / 12.f, 32.f, 44.f);
     float nh = step - 3.f, gap = 3.f;
     auto nav = [&](const char* id, Icon ic, const char* label, bool active) {
         Hit h = hit(id, ImVec2(x, y), ImVec2(w, nh));
@@ -873,6 +873,7 @@ void Ui::drawSidebar(ImVec2 pos, ImVec2 size) {
     if (nav("##nClips", Icon::Scissors, "Фрагменты", app_.view == ViewKind::Clips)) app_.openView(ViewKind::Clips);
     if (nav("##nOff", Icon::Download, "Офлайн", app_.view == ViewKind::Offline)) app_.openView(ViewKind::Offline);
     if (nav("##nRec", Icon::Sparkle, "Для вас", app_.view == ViewKind::ForYou)) app_.openView(ViewKind::ForYou);
+    if (nav("##nArt", Icon::User, "Исполнители", app_.view == ViewKind::Artists)) app_.openView(ViewKind::Artists);
     if (nav("##nStat", Icon::Chart, "Статистика", app_.view == ViewKind::Stats)) app_.openView(ViewKind::Stats);
     if (nav("##nHist", Icon::Loop, "Недавно слушали", app_.view == ViewKind::History)) app_.openView(ViewKind::History);
     if (nav("##nRnd", Icon::Dice, "Случайная песня", false)) app_.randomSong();

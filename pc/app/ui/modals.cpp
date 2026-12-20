@@ -415,7 +415,7 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         toggle("Подсказки при наведении", "Пояснения к кнопкам", "tips", true);
         toggle("Сообщать о новых версиях", "Mixtape раз в день спрашивает GitHub, не вышла ли новая", "updates", true);
         if (!app_.newVersion.empty() && app_.platform.openUrl) {
-            if (pill("##updGet", cd, ImVec2(x, y), ImVec2(w, 40), "Скачать новую версию " + app_.newVersion, true)) app_.platform.openUrl(kReleasePage);
+            if (pill("##updGet", cd, ImVec2(x, y), ImVec2(w, 40), app_.updateLabel(), true)) app_.installUpdate();
             y += 52;
         }
         toggle("Спокойный режим", "Без движения фона и анимаций — меньше нагрузка", "calm", false);
@@ -434,6 +434,73 @@ void Ui::modalSettings(ImVec2 o, ImVec2 sz) {
         toggle("Случайная песня — по вашему вкусу", "Похожее на «Мою музыку» и то, что вы слушаете чаще всего. Выключено — случайный жанр", "tasteRandom", true);
         if (app_.platform.hasDiscord)
             toggle("Показывать в Discord", "Что вы слушаете и на какой минуте. Нужен запущенный Discord на компьютере", "discord", true);
+
+        head("ТЕКСТ ПЕСНИ");
+        {
+            label("Эффект появления", "Как слова появляются в тексте песни. Работает и с караоке, и без него", 0);
+            y += 50;
+            static const char* const kNames[] = {"Без эффекта", "Размытие", "Проявление", "Подъём", "Печать", "Рост", "Волна", "Сборка", "Сдвиг", "Свечение", "Шторка", "Мерцание"};
+            const int cur = lyricAnim();
+            float cx = x;
+            for (int i = 0; i < 12; ++i) {
+                const std::string nm = kNames[i];
+                const float pw = pillWidth(nm, false) + 6.f;
+                if (cx > x && cx + pw > x + w) { cx = x; y += 42.f; }
+                if (pill((std::string("##lyA") + std::to_string(i)).c_str(), cd, ImVec2(cx, y), ImVec2(pw, 34.f), nm, false, cur == i)) set("lyAnim", Json(static_cast<double>(i)));
+                cx += pw + 8.f;
+            }
+            y += 46.f;
+            // пример: слово появляется по кругу с выбранным эффектом, скоростью и силой
+            const float bh = 76.f;
+            cd->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + bh), white(0.04f), radius(14.f));
+            const float loop = 3.6f, tcur = std::fmod(time_, loop);
+            const float kk = clamp01((tcur - 0.35f) / (1.5f / lySpeed()));
+            animText(cd, F_.bold, 26.f, ImVec2(x + 22.f, y + (bh - 26.f) / 2.f - 2.f), pal_.acc, "Пример текста песни", cur, kk, w - 44.f, false, false);
+            y += bh + 12.f;
+            cd->AddLine(ImVec2(x, y - 6), ImVec2(x + w, y - 6), white(0.05f), 1.f);
+            y += 6;
+        }
+        {
+            const int sp = std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lySpeed", 1))));
+            const int r = seg("Скорость эффекта", "Как быстро слова появляются", "##lySp", {"Медленно", "Обычно", "Быстро"}, sp);
+            if (r >= 0) set("lySpeed", Json(static_cast<double>(r)));
+            const int pw = std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lyPower", 1))));
+            const int r2 = seg("Сила эффекта", "Насколько он заметен", "##lyPw", {"Слабо", "Средне", "Сильно"}, pw);
+            if (r2 >= 0) set("lyPower", Json(static_cast<double>(r2)));
+            toggle("Размывать остальные строки", "Для «Размытия»: строки, которые сейчас не поются, остаются размытыми", "lyBlurOthers", true);
+        }
+        {
+            const int sz = std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lySize", 1))));
+            const int r1 = seg("Размер текста", "Размер букв в тексте песни", "##lySz", {"Мелкий", "Обычный", "Крупный"}, sz);
+            if (r1 >= 0) set("lySize", Json(static_cast<double>(r1)));
+            const int al = std::max(0, std::min(2, static_cast<int>(app_.lib.getNum("lyAlign", 0))));
+            const int r2 = seg("Выравнивание", "Где стоит текст песни", "##lyAl", {"Авто", "Слева", "По центру"}, al);
+            if (r2 >= 0) set("lyAlign", Json(static_cast<double>(r2)));
+            toggle("Жирный шрифт", "Текущая строка жирным, остальные тоньше", "lyBold", true);
+        }
+        {
+            label("Цвет подсветки", "Каким цветом выделяется текущее слово или строка", 0);
+            y += 50;
+            static const char* const kCol[] = {"Тема", "Белый", "Золотой", "Мятный", "Розовый", "Голубой"};
+            const int cc = std::max(0, std::min(5, static_cast<int>(app_.lib.getNum("lyColor", 0))));
+            float cx = x;
+            for (int i = 0; i < 6; ++i) {
+                const std::string nm = kCol[i];
+                const float pw = pillWidth(nm, false) + 6.f;
+                if (cx > x && cx + pw > x + w) { cx = x; y += 42.f; }
+                if (pill((std::string("##lyC") + std::to_string(i)).c_str(), cd, ImVec2(cx, y), ImVec2(pw, 34.f), nm, false, cc == i)) set("lyColor", Json(static_cast<double>(i)));
+                cx += pw + 8.f;
+            }
+            y += 46.f;
+            cd->AddLine(ImVec2(x, y - 6), ImVec2(x + w, y - 6), white(0.05f), 1.f);
+            y += 6;
+        }
+        {
+            toggle("Перевод под строкой", "Перевод на язык приложения. Нужен интернет", "lyTrans", false);
+            toggle("Транслитерация", "Латиницей: кириллица, корейский и японская кана", "lyRom", false);
+            toggle("Точные слова", "Подсветка идёт по словам, если нашлись точные метки времени", "lyWords", true);
+            toggle("Фон по цвету обложки", "Фон полноэкранного плеера подстраивается под обложку", "coverBg", true);
+        }
 
         head("ЗВУК");
         toggle("Одинаковая громкость", "Тихие песни громче, громкие тише", "normalize", true);

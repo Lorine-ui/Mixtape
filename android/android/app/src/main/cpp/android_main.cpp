@@ -406,6 +406,18 @@ mx::Platform makePlatform() {
         e->DeleteLocalRef(u);
         mxa::takeException(e);
     };
+    pf.updateAsset = "Mixtape.apk";
+    pf.installUpdate = [](const std::string& path) -> std::string {
+        JNIEnv* e = mxa::env();
+        static jmethodID m = staticMethod(e, "installApk", "(Ljava/lang/String;)Ljava/lang/String;");
+        jstring p = mxa::jstr(e, path);
+        auto r = static_cast<jstring>(e->CallStaticObjectMethod(mxa::activityClass(), m, p));
+        const std::string ex = mxa::takeException(e);
+        std::string out = ex.empty() ? mxa::str(e, r) : std::string("Не удалось запустить обновление");
+        e->DeleteLocalRef(p);
+        if (r) e->DeleteLocalRef(r);
+        return out;
+    };
     // Песни YouTube Music целиком через yt-dlp, вшитый в приложение (YtDlp.java). Блокирует рабочий поток, пока
     // идёт загрузка; отмену передаёт во второй поток-наблюдатель. Любая неудача — исключение, и тогда Net::fetchAudio
     // использует прежний путь.
